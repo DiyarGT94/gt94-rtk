@@ -1,0 +1,206 @@
+// Geodazi core — small XLSX reader and writer (no library): values, formulas with their results, number formats, simple styles, column widths, frozen rows.
+import { zip, unzip, toText, toBytes } from "./bytes.js";
+const esc = (s) =>
+    String(s)
+      .replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c])
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, ""),
+  un = (s) =>
+    s
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'")
+      .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n))
+      .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+      .replace(/&amp;/g, "&");
+export const colName = (i) => {
+  let s = "";
+  for (i++; i > 0; i = Math.floor((i - 1) / 26)) s = String.fromCharCode(65 + ((i - 1) % 26)) + s;
+  return s;
+};
+const colNum = (s) => {
+  let n = 0;
+  for (const c of s) n = n * 26 + c.charCodeAt(0) - 64;
+  return n - 1;
+};
+// sheets: [{name, rows: [[cell]], widths: [..], freeze: n}] ; cell: number | string | null | {v, f, d (decimals), b (bold), h (heading), t (title), c (fill: "key"|"warn"|"ok")}
+export function writeXlsx(sheets, meta = {}) {
+  const fmts = [],
+    fonts = [
+      '<font><sz val="11"/><name val="Calibri"/></font>',
+      '<font><b/><sz val="11"/><name val="Calibri"/></font>',
+      '<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>',
+      '<font><b/><sz val="15"/><color rgb="FF1B3A94"/><name val="Calibri"/></font>'
+    ],
+    fills = [
+      '<fill><patternFill patternType="none"/></fill>',
+      '<fill><patternFill patternType="gray125"/></fill>',
+      ...["FF1B3A94", "FFE8EEFC", "FFFBE3D6", "FFDFF3E4"].map(
+        (c) => `<fill><patternFill patternType="solid"><fgColor rgb="${c}"/></patternFill></fill>`
+      )
+    ],
+    xf = ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>'],
+    seen = new Map();
+  const style = (c) => {
+    if (!c || typeof c !== "object") return 0;
+    const k = [c.d ?? "", c.b ? 1 : "", c.h ? 1 : "", c.t ? 1 : "", c.c || ""].join("|");
+    if (k === "||||") return 0;
+    if (seen.has(k)) return seen.get(k);
+    let nf = 0;
+    if (c.d !== undefined) {
+      const code = c.d === 0 ? "0" : "0." + "0".repeat(c.d);
+      let i = fmts.indexOf(code);
+      if (i < 0) {
+        fmts.push(code);
+        i = fmts.length - 1;
+      }
+      nf = 164 + i;
+    }
+    const font = c.t ? 3 : c.h ? 2 : c.b ? 1 : 0,
+      fill = c.h ? 2 : c.c === "key" ? 3 : c.c === "warn" ? 4 : c.c === "ok" ? 5 : 0;
+    xf.push(
+      `<xf numFmtId="${nf}" fontId="${font}" fillId="${fill}" borderId="0" applyNumberFormat="1" applyFont="1" applyFill="1"${c.h ? ' applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>' : "/>"}`
+    );
+    seen.set(k, xf.length - 1);
+    return xf.length - 1;
+  };
+  const files = {},
+    names = [];
+  sheets.forEach((s, k) => {
+    let n =
+      String(s.name)
+        .replace(/[\\/*?:[\]]/g, " ")
+        .slice(0, 31)
+        .trim() || "Sayfa" + (k + 1);
+    while (names.includes(n)) n = n.slice(0, 28) + " " + (k + 1);
+    names.push(n);
+    const body = s.rows
+      .map((r, i) => {
+        const cells = r
+          .map((c, j) => {
+            if (c === null || c === undefined) return "";
+            const ref = colName(j) + (i + 1),
+              o = typeof c === "object" ? c : { v: c },
+              st = style(o),
+              at = st ? ` s="${st}"` : "";
+            if (o.f) {
+              const v = o.v;
+              return typeof v === "number"
+                ? Number.isFinite(v)
+                  ? `<c r="${ref}"${at}><f>${esc(o.f)}</f><v>${v}</v></c>`
+                  : `<c r="${ref}"${at}><f>${esc(o.f)}</f></c>`
+                : `<c r="${ref}"${at} t="str"><f>${esc(o.f)}</f><v>${esc(v ?? "")}</v></c>`;
+            }
+            if (typeof o.v === "number")
+              return Number.isFinite(o.v)
+                ? `<c r="${ref}"${at}><v>${o.v}</v></c>`
+                : `<c r="${ref}"${at} t="inlineStr"><is><t>—</t></is></c>`;
+            if (o.v === "" || o.v === null || o.v === undefined) return st ? `<c r="${ref}"${at}/>` : "";
+            return `<c r="${ref}"${at} t="inlineStr"><is><t xml:space="preserve">${esc(o.v)}</t></is></c>`;
+          })
+          .join("");
+        return `<row r="${i + 1}">${cells}</row>`;
+      })
+      .join("");
+    const w = s.widths || autoWidth(s.rows);
+    files[`xl/worksheets/sheet${k + 1}.xml`] =
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"${s.freeze ? `><pane ySplit="${s.freeze}" topLeftCell="A${s.freeze + 1}" activePane="bottomLeft" state="frozen"/></sheetView>` : "/>"}</sheetViews><cols>${w.map((x, i) => `<col min="${i + 1}" max="${i + 1}" width="${x}" customWidth="1"/>`).join("")}</cols><sheetData>${body}</sheetData></worksheet>`;
+  });
+  files["xl/styles.xml"] =
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${fmts.length ? `<numFmts count="${fmts.length}">${fmts.map((c, i) => `<numFmt numFmtId="${164 + i}" formatCode="${c}"/>`).join("")}</numFmts>` : ""}<fonts count="${fonts.length}">${fonts.join("")}</fonts><fills count="${fills.length}">${fills.join("")}</fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${xf.length}">${xf.join("")}</cellXfs></styleSheet>`;
+  files["xl/workbook.xml"] =
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${names.map((n, i) => `<sheet name="${esc(n)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets></workbook>`;
+  files["xl/_rels/workbook.xml.rels"] =
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${names.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}<Relationship Id="rId${names.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
+  files["_rels/.rels"] =
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`;
+  files["[Content_Types].xml"] =
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${names.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`;
+  return zip(Object.entries(files).map(([name, s]) => ({ name, data: toBytes(s) })));
+}
+const autoWidth = (rows) => {
+  const w = [];
+  for (const r of rows)
+    r.forEach((c, j) => {
+      if (c && typeof c === "object" && c.t) return;
+      const v =
+        c && typeof c === "object" ? (typeof c.v === "number" && c.d !== undefined ? c.v.toFixed(c.d) : c.v) : c;
+      const n = v === null || v === undefined ? 0 : String(v).length;
+      w[j] = Math.max(w[j] || 9, Math.min(46, n + 2.5));
+    });
+  return Array.from({ length: Math.max(1, w.length) }, (_, i) => w[i] || 9);
+};
+export async function readXlsx(u8) {
+  // [{name, rows: [[value]]}]
+  const Z = {};
+  for (const f of await unzip(u8)) Z[f.name] = f;
+  const get = async (n) => {
+      const f = Z[n];
+      if (!f) return "";
+      const d = typeof f.data === "function" ? await f.data() : f.data;
+      return toText(d);
+    },
+    sst = [];
+  const ss = await get("xl/sharedStrings.xml");
+  for (const m of ss.matchAll(/<si>([\s\S]*?)<\/si>|<si\/>/g))
+    sst.push(m[1] ? [...m[1].matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map((t) => un(t[1])).join("") : "");
+  const wb = await get("xl/workbook.xml"),
+    rel = await get("xl/_rels/workbook.xml.rels"),
+    T = {};
+  for (const m of rel.matchAll(/<Relationship\b[^>]*>/g)) {
+    const id = (m[0].match(/\bId="([^"]+)"/) || [])[1],
+      t = (m[0].match(/\bTarget="([^"]+)"/) || [])[1];
+    if (id && t) T[id] = t.startsWith("/") ? t.slice(1) : "xl/" + t;
+  }
+  const out = [];
+  for (const m of wb.matchAll(/<sheet\b[^>]*>/g)) {
+    const name = un((m[0].match(/\bname="([^"]*)"/) || [])[1] || ""),
+      id = (m[0].match(/\br:id="([^"]+)"/) || [])[1],
+      xml = await get(T[id] || ""),
+      rows = [];
+    for (const c of xml.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+      const ref = c[1].match(/\br="([A-Z]+)(\d+)"/) || [];
+      if (!ref[1]) continue;
+      const t = (c[1].match(/\bt="([^"]+)"/) || [])[1],
+        v = c[2] ? (c[2].match(/<v>([\s\S]*?)<\/v>/) || [])[1] : undefined,
+        is =
+          c[2] && t === "inlineStr"
+            ? [...c[2].matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map((x) => un(x[1])).join("")
+            : undefined;
+      let val =
+        is !== undefined
+          ? is
+          : v === undefined
+            ? null
+            : t === "s"
+              ? sst[+v]
+              : t === "str" || t === "e"
+                ? un(v)
+                : t === "b"
+                  ? v === "1"
+                  : +v;
+      const i = +ref[2] - 1,
+        j = colNum(ref[1]);
+      if (val === null) continue;
+      (rows[i] ||= [])[j] = val;
+    }
+    for (let i = 0; i < rows.length; i++) rows[i] ||= [];
+    out.push({ name, rows });
+  }
+  return out;
+}
+export const toCsv = (rows, sep = ";") =>
+  "\ufeff" +
+  rows
+    .map((r) =>
+      r
+        .map((c) => {
+          let v =
+            c && typeof c === "object" ? (typeof c.v === "number" && c.d !== undefined ? c.v.toFixed(c.d) : c.v) : c;
+          v = v === null || v === undefined ? "" : String(v);
+          if (sep === ";" && /^-?\d+\.\d+$/.test(v)) v = v.replace(".", ",");
+          return /[;"\n,]/.test(v) && !(sep === ";" && /^-?\d+,\d+$/.test(v)) ? `"${v.replace(/"/g, '""')}"` : v;
+        })
+        .join(sep)
+    )
+    .join("\r\n"); // semicolon and decimal comma: opens correctly in a Turkish Excel

@@ -1,0 +1,17 @@
+{
+  "name": "gt94-rtk",
+  "version": "0.9.0",
+  "private": true,
+  "description": "Geodazi: GNSS and geodesy in the browser. Static points, RTK, network adjustment, geoid, datums, troposphere.",
+  "type": "module",
+  "homepage": "https://diyargt94.github.io/p/2026-12-rtk-gnss/",
+  "author": "Diyar Öztürk",
+  "license": "SEE LICENSE IN LICENSE.md",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\"",
+    "serve": "npx --yes http-server web -p 8080 -c-1"
+  }
+}

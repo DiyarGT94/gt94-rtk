@@ -1,0 +1,36 @@
+/* The last line of every page: a word of caution, and the way back to the portfolio. */
+.foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px 28px;
+  max-width: 1180px;
+  margin: 44px auto 0;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.foot p {
+  flex: 1 1 320px;
+  max-width: 74ch;
+  margin: 0;
+  color: var(--mut);
+  font: 400 14.5px/1.5 var(--serif);
+}
+[data-gt94] {
+  --gt94-bg: rgba(9, 17, 48, 0.82);
+  --gt94-ink: #e2c383;
+  --gt94-text: #d6defa;
+  --gt94-line: rgba(214, 226, 255, 0.25);
+}
+.side-foot .more a + a {
+  margin-left: -4px;
+}
+.phone .foot {
+  margin-top: 26px;
+}
+@media print {
+  .foot {
+    display: none;
+  }
+}

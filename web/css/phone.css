@@ -1,0 +1,253 @@
+/* Geodazi on the phone: one thumb, sunlight, gloves. Large targets, few words. */
+.phone {
+  font-size: 16.5px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.phone .main {
+  padding: 14px 14px calc(96px + env(safe-area-inset-bottom));
+  max-width: 640px;
+  margin: 0 auto;
+}
+.phone .brand {
+  padding: 6px 2px 10px;
+  justify-content: space-between;
+}
+.phone .brand > span {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.phone .brand .mark {
+  width: 40px;
+  height: 40px;
+}
+.phone .brand img {
+  height: 27px;
+}
+.tabs {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(10px + env(safe-area-inset-bottom));
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  padding: 6px;
+  border-radius: 26px;
+  background: color-mix(in srgb, var(--bg1) 82%, transparent);
+  border: 1px solid var(--line2);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+  z-index: 30;
+  max-width: 616px;
+  margin: 0 auto;
+}
+.tabs button {
+  border: 0;
+  background: none;
+  border-radius: 20px;
+  padding: 9px 4px;
+  font-size: 14.5px;
+  color: var(--mut);
+  min-height: 50px;
+}
+.tabs button[aria-current] {
+  background: var(--accbg);
+  color: var(--accink);
+  font-weight: 580;
+}
+.phone h1 {
+  font-size: 27px;
+  margin: 4px 2px 6px;
+}
+.phone .lead {
+  font-size: 17px;
+  margin: 0 2px 16px;
+}
+.mode {
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr);
+  gap: 2px 14px;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+  padding: 17px 18px;
+  border-radius: 24px;
+  border: 1px solid var(--line);
+  background: var(--glass);
+  box-shadow: var(--shadow);
+  margin: 0 0 12px;
+  color: var(--ink);
+}
+.mode svg {
+  width: 46px;
+  height: 46px;
+  grid-row: span 2;
+  color: var(--gold);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.mode b {
+  font-size: 19px;
+  font-weight: 610;
+  font-stretch: 108%;
+}
+.mode span {
+  color: var(--mut);
+  font-size: 15px;
+  line-height: 1.4;
+}
+.mode:active {
+  background: var(--glass2);
+}
+.big {
+  font-size: 54px;
+  font-weight: 620;
+  font-stretch: 100%;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+}
+.state {
+  font-size: 27px;
+  font-weight: 640;
+  font-stretch: 110%;
+}
+.state.ok {
+  color: var(--good);
+}
+.state.warn {
+  color: var(--warn);
+}
+.state.bad {
+  color: var(--bad);
+}
+.phone .kv {
+  grid-template-columns: 1fr 1fr;
+  gap: 0 18px;
+}
+.phone .kv dd {
+  font-size: 18px;
+}
+.phone .btn {
+  min-height: 52px;
+  font-size: 17px;
+  padding-inline: 22px;
+}
+.phone .btn.sm {
+  min-height: 44px;
+  font-size: 15.5px;
+  padding-inline: 15px;
+}
+.phone .btn.wide {
+  width: 100%;
+}
+.phone .stop {
+  background: #a63c26;
+  border-color: transparent;
+  color: #fff;
+}
+.phone .panel {
+  padding: 18px;
+  border-radius: 24px;
+}
+.phone .fld .in {
+  min-height: 50px;
+}
+.phone .form {
+  grid-template-columns: 1fr;
+}
+.phone .opts {
+  grid-template-columns: 1fr;
+}
+.phone .opt {
+  padding: 15px 16px;
+}
+.steer {
+  position: relative;
+  height: 74px;
+  border-radius: 18px;
+  background: var(--field);
+  border: 1px solid var(--line2);
+  overflow: hidden;
+  margin: 12px 0;
+}
+.steer i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  left: calc(50% - 1.5px);
+  background: var(--ink);
+}
+.steer u {
+  position: absolute;
+  top: 14px;
+  bottom: 14px;
+  border-radius: 9px;
+  background: var(--good);
+}
+.steer b {
+  position: absolute;
+  left: 14px;
+  top: 21px;
+  font-size: 23px;
+  font-variant-numeric: tabular-nums;
+}
+.steer b + b {
+  left: auto;
+  right: 14px;
+}
+.code {
+  font:
+    600 25px/1.5 ui-monospace,
+    Menlo,
+    Consolas,
+    monospace;
+  letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
+  user-select: all;
+  -webkit-user-select: all;
+}
+.barset {
+  display: grid;
+  gap: 5px;
+}
+.tst {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  gap: 4px 10px;
+  padding: 13px 0;
+  border-top: 1px solid var(--line);
+}
+.tst:first-child {
+  border-top: 0;
+}
+.tst > span {
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.tst .good {
+  color: var(--good);
+}
+.tst .warn {
+  color: var(--warn);
+}
+.tst .bad {
+  color: var(--bad);
+}
+.tst b {
+  font-weight: 580;
+  font-size: 17px;
+}
+.tst p {
+  margin: 3px 0 0;
+  color: var(--mut);
+  font-size: 15px;
+  line-height: 1.45;
+}
