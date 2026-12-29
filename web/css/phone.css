@@ -24,15 +24,19 @@
 }
 .phone .brand img {
   height: 27px;
+  opacity: 1;
+  transform: none;
 }
-.tabs {
+.phone .tabs {
+  width: auto;
+  overflow: visible;
   position: fixed;
   left: 12px;
   right: 12px;
   bottom: calc(10px + env(safe-area-inset-bottom));
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 4px;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 2px;
   padding: 6px;
   border-radius: 26px;
   background: color-mix(in srgb, var(--bg1) 82%, transparent);
@@ -43,16 +47,16 @@
   max-width: 616px;
   margin: 0 auto;
 }
-.tabs button {
+.phone .tabs button {
   border: 0;
   background: none;
   border-radius: 20px;
-  padding: 9px 4px;
-  font-size: 14.5px;
+  padding: 9px 2px;
+  font-size: 13.5px;
   color: var(--mut);
   min-height: 50px;
 }
-.tabs button[aria-current] {
+.phone .tabs button[aria-current] {
   background: var(--accbg);
   color: var(--accink);
   font-weight: 580;
@@ -250,4 +254,17 @@
   color: var(--mut);
   font-size: 15px;
   line-height: 1.45;
+}
+
+.phone .need > div {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.phone .need small {
+  grid-column: 1 / -1;
+}
+.phone .need {
+  padding: 11px 14px;
+}
+.phone .gv .seg {
+  margin-bottom: 8px;
 }

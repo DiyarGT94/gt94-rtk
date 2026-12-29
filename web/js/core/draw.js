@@ -383,7 +383,10 @@ export function lineChart({
     px,
     py,
     time,
-    series: S.map((s) => ({ name: s.name, c: s.c, pts: s.pts, fmt: s.fmt })),
+    series: S.map((s) => ({ name: s.name, c: s.c, pts: s.pts, fmt: s.fmt, dots: !!s.dots && !s.line })),
+    xl: x.label || "",
+    yl: y.label || "",
+    lim: [x.min, x.max, y.min, y.max],
     fy: y.tip || ((v) => v.toFixed(dy + 1).replace("-", "−")),
     unit: y.unit || "",
     fx: x.tip || (time ? (v) => fmtGps(v).slice(days ? 5 : 11, 19) : (v) => v.toFixed(dx + 1))
@@ -887,5 +890,81 @@ export function fieldMap({
     { close: true, fill: "ink" }
   );
   D.text("N", w - 18, 45, { align: "c", color: "ink", font: "bold" });
+  return D;
+}
+// ---- signal strength of every satellite as a column, grouped by system
+export function signalBars({ w = 520, h = 250, list, lo = 15, hi = 55 }) {
+  const D = new Draw(w, h),
+    l = 26,
+    r = w - 4,
+    top = 10,
+    bot = h - 38,
+    Y = (v) => bot - ((max(lo, min(hi, v)) - lo) / (hi - lo)) * (bot - top),
+    G = "GREJCIS",
+    L = list
+      .filter((q) => q.S > 0)
+      .sort((a, b) => G.indexOf(a.sat[0]) - G.indexOf(b.sat[0]) || (a.sat < b.sat ? -1 : 1)),
+    sys = [...new Set(L.map((q) => q.sat[0]))],
+    gap = 9,
+    cw = L.length ? min(26, (r - l - gap * max(0, sys.length - 1)) / L.length) : 20;
+  for (const v of [20, 30, 40, 50]) {
+    D.line(l, Y(v), r, Y(v), { stroke: "grid", cap: 0 });
+    D.text(v, l - 6, Y(v) + 3.6, { align: "r", size: 10 });
+  }
+  let x = l + 2,
+    p = null;
+  for (const q of L) {
+    if (p && p !== q.sat[0]) x += gap;
+    if (p !== q.sat[0]) {
+      const n = L.filter((z) => z.sat[0] === q.sat[0]).length,
+        t = SYSN[q.sat[0]] || q.sat[0];
+      D.text(tw(t, 10.5) < n * cw + 6 ? t : q.sat[0], x + (n * cw) / 2, h - 6, {
+        align: "c",
+        size: 10.5,
+        color: "ink"
+      });
+    }
+    p = q.sat[0];
+    const c = SYSC[p] || "muted",
+      b = min(3, cw * 0.14);
+    D.rect(x + b, Y(q.S), cw - 2 * b, max(1, bot - Y(q.S)), {
+      fill: c,
+      op: q.used === false ? 0.32 : 1,
+      r: min(4, cw * 0.2)
+    });
+    if (cw > 9.5) D.text(q.sat.slice(1), x + cw / 2, bot + 12.5, { align: "c", size: min(10, cw * 0.62) });
+    x += cw;
+  }
+  if (!L.length) D.text("–", w / 2, h / 2, { align: "c" });
+  return D;
+}
+// ---- where the receiver itself thinks it is, second by second, around the point it should be on
+export function cloud({ w = 300, h = 300, dots, mean = null, known = true, unit = "m" }) {
+  const D = new Draw(w, h),
+    cx = w / 2,
+    cy = h / 2,
+    R = min(w, h) / 2 - 20,
+    far = dots.map((d) => Math.hypot(d[0], d[1])).sort((a, b) => a - b),
+    lim = far.length ? max(1, far[Math.floor(far.length * 0.98)] * 1.15) : 5,
+    S = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].find((v) => v >= lim) || 5000,
+    k = R / S;
+  for (const q of [0.5, 1]) {
+    D.path(circlePath(cx, cy, R * q), { stroke: "grid", w: 1 });
+    D.text(`${+(S * q).toFixed(1)} ${unit}`, cx + 4, cy - R * q - 3, { size: 10 });
+  }
+  D.line(cx - R, cy, cx + R, cy, { stroke: "grid", cap: 0 });
+  D.line(cx, cy - R, cx, cy + R, { stroke: "grid", cap: 0 });
+  const n = dots.length;
+  dots.forEach((d, i) => {
+    const r = Math.hypot(d[0], d[1]);
+    if (r <= S * 1.02) D.dot(cx + d[0] * k, cy - d[1] * k, 1.7, { fill: "s1", op: 0.25 + (0.6 * (i + 1)) / n });
+  });
+  if (mean) {
+    const x = cx + mean[0] * k,
+      y = cy - mean[1] * k;
+    D.line(x - 8, y, x + 8, y, { stroke: "ink", w: 2 });
+    D.line(x, y - 8, x, y + 8, { stroke: "ink", w: 2 });
+  }
+  if (known) tri(D, cx, cy, 6.5, "gold");
   return D;
 }

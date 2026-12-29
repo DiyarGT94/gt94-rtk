@@ -27,6 +27,7 @@ import * as N from "../../core/reports-net.js";
 import { Report, num } from "../../core/report.js";
 import { netMap } from "../../core/draw.js";
 import { run } from "../core.js";
+import { guide, more, TOOLS, pic } from "../guide.js";
 const G = Math.PI / 200,
   D = Math.PI / 180,
   CC = Math.PI / 2e6,
@@ -103,6 +104,49 @@ const importTable = (cols, set) =>
     },
     { one: true, accept: ".xlsx,.csv,.txt,.tsv" }
   );
+// the entry of the section: the person says what was measured
+export function hub(root) {
+  const t = TOOLS(),
+    cards = (L) =>
+      h(
+        "div.tools",
+        L.map((k) =>
+          h(
+            "a.tool",
+            { href: "#" + k },
+            h("div", { style: "padding:0", html: pic(k) }),
+            h("div", h("b", t[k].t), h("span", t[k].q), h("p", t[k].lead))
+          )
+        )
+      );
+  root.append(
+    head(
+      T("Ne ölçtün?", "What did you measure?"),
+      T(
+        "Ölçüne en çok benzeyen resmi seç. Her sayfa nasıl ölçüldüğünü ve sayıların nereye yazıldığını anlatır; örnek düğmesiyle gerçek sayılarla dolar.",
+        "Choose the picture closest to your measurement. Each page says how it is measured and where the numbers go, and fills itself with real numbers when you press the example button."
+      )
+    ),
+    cards(["indoor", "plane", "traverse", "level", "gnssnet", "station", "basic"]),
+    h(
+      "h2.q",
+      { style: "margin-top:34px" },
+      T("Elindeki koordinatı mı çevireceksin?", "Do you want to convert a coordinate?")
+    ),
+    cards(["datum", "geoid"]),
+    h("h2.q", { style: "margin-top:34px" }, T("Havayla mı ilgili?", "Is it about the air?")),
+    cards(["vapour", "tropo"])
+  );
+}
+// the example fills the tables and computes, so that inputs and result can be read side by side
+const example = (fill, go) => async () => {
+  await fill();
+  go();
+};
+const wipe = (id, redraw) => () => {
+  delete S.page[id];
+  redraw();
+};
 export function gnssnet(root, redraw) {
   const p = st("gnssnet", () => ({
     pts: [{ fixed: true }, {}],
@@ -146,27 +190,75 @@ export function gnssnet(root, redraw) {
       ...Object.fromEntries((v.cov || []).map((q, i) => ["q" + i, q * 1e6]))
     });
   const team = async (k) => {
-    const X = (await examples()).gnss;
-    p.pts = X.points.map((q) => ({ ...q }));
-    p.vec = X[k].map(fromV);
-    p.name = "Ayazağa";
-    p.out = p.err = null;
-    redraw();
-  };
+      const X = (await examples()).gnss;
+      p.pts = X.points.map((q) => ({ ...q }));
+      p.vec = X[k].map(fromV);
+      p.name = "Ayazağa";
+      p.w = "cov";
+      p.ex = true;
+      p.out = p.err = null;
+    },
+    go = calc(p, redraw, () => {
+      const pts = p.pts
+          .filter((q) => q.name)
+          .map((q) => ({
+            name: q.name,
+            fixed: !!q.fixed,
+            ...(Number.isFinite(q.x) && Number.isFinite(q.y) && Number.isFinite(q.z) ? { x: q.x, y: q.y, z: q.z } : {})
+          })),
+        vec = p.vec
+          .filter((v) => v.from && v.to && [v.dx, v.dy, v.dz].every(Number.isFinite))
+          .map((v, i) => {
+            const d = [v.dx, v.dy, v.dz],
+              L = Math.hypot(...d),
+              s = (p.mm + (p.ppm * L) / 1000) / 1000,
+              q = [0, 1, 2, 3, 4, 5].map((j) => v["q" + j]);
+            return {
+              id: v.id || `B${i + 1}`,
+              from: v.from,
+              to: v.to,
+              d,
+              off: !!v.off,
+              cov:
+                (p.w ?? "cov") === "cov" && [0, 2, 5].every((j) => q[j] > 0)
+                  ? q.map((c) => (c || 0) * 1e-6 * (p.k ?? 1) ** 2)
+                  : [s * s, 0, s * s, 0, 0, s * s]
+            };
+          });
+      need(vec.length, "En az bir baz vektörü gir.", "Enter at least one baseline.");
+      for (const v of vec) for (const n of [v.from, v.to]) if (!pts.some((q) => q.name === n)) pts.push({ name: n });
+      need(
+        pts.some((q) => q.fixed && q.x !== undefined) || pts.every((q) => q.x !== undefined),
+        "En az bir noktayı koordinatıyla birlikte sabit işaretle.",
+        "Mark at least one point with its coordinate as fixed."
+      );
+      const r = A.gnssNetwork({ points: pts, vectors: vec }, { alpha: p.alpha || 0.05 });
+      p.r = r;
+      return N.gnssNetReport(r, {
+        name: p.name,
+        cls: p.cls,
+        datum: p.dat,
+        loops: A.vectorLoops(vec.filter((v) => !v.off))
+      });
+    }),
+    hasQ = (v) => [0, 2, 5].every((j) => v["q" + j] > 0),
+    used = p.vec.filter((v) => Number.isFinite(v.dx));
   root.append(
-    head(
-      T("GNSS ağı dengelemesi", "GNSS network adjustment"),
-      T(
-        "Baz vektörlerini tek bir ağda birleştirir, bilinen noktalara bağlar, her ölçüyü sınar. Leica Infinity ve Trimble Business Center'ın yaptığı dengelemenin denetlenebilir hâli.",
-        "Combines baselines into one network, ties it to known points and tests every observation. The adjustment of Leica Infinity and Trimble Business Center, open to inspection."
-      )
-    ),
+    guide("gnssnet", {
+      redraw,
+      filled: p.ex,
+      clear: wipe("gnssnet", redraw),
+      ex: [
+        [T("Örnekle göster: İTÜ Ayazağa", "Show with an example: ITU Ayazağa"), example(() => team("tbc"), go)],
+        [T("Aynı ağ, Leica bazları", "Same network, Leica baselines"), example(() => team("leica"), go)]
+      ]
+    }),
     step(
       1,
       T("Bilinen ve yeni noktalar", "Known and new points"),
       T(
-        "Datum, “sabit” işaretlediğin noktalardan gelir. En az iki sabit nokta ağı denetler. Yeni noktaların koordinatını boş bırakabilirsin.",
-        "The datum comes from the points marked “fixed”. At least two fixed points control the network. Coordinates of new points may stay empty."
+        "Bilinen noktaları “sabit” işaretle ve koordinatını yaz. Yeni noktaların koordinatı boş kalır.",
+        "Mark the known points as “fixed” and enter their coordinates. The coordinates of new points stay empty."
       ),
       [
         grid({ cols: pc, rows: p.pts }),
@@ -184,11 +276,7 @@ export function gnssnet(root, redraw) {
                 },
                 { sm: true }
               )
-            : null,
-          btn(T("Örnek: İTÜ Ayazağa, TBC bazları", "Example: ITU Ayazağa, TBC baselines"), () => team("tbc"), {
-            sm: true
-          }),
-          btn(T("Aynı ağ, Leica bazları", "Same network, Leica baselines"), () => team("leica"), { sm: true })
+            : null
         )
       ],
       { done: p.pts.some((q) => q.fixed && Number.isFinite(q.x)) }
@@ -197,11 +285,11 @@ export function gnssnet(root, redraw) {
       2,
       T("Baz vektörleri", "Baselines"),
       T(
-        "“Baz ve kinematik” bölümünde çözdüklerin tek tıkla gelir. Kovaryans (Q) yoksa boş bırak; doğruluk kuralını aşağıda verirsin.",
-        "Those you solved under “Baseline and RTK” come with one click. Leave the covariance (Q) empty if you have none; give an accuracy rule below."
+        "Her satır bir vektör: hangi noktadan hangisine, üç bileşeni. Projende çözdüklerini aşağıdaki düğme ekler.",
+        "Each row is a vector: from which point to which, and its three components. The button below adds those you solved in your project."
       ),
       [
-        grid({ cols: vc, rows: p.vec }),
+        grid({ cols: p.q ? vc : vc.slice(0, 7), rows: p.vec }),
         h(
           "div.bar",
           S.vectors.length
@@ -231,132 +319,100 @@ export function gnssnet(root, redraw) {
     ),
     step(
       3,
-      T("Ölçülere ne kadar güvenelim?", "How much should we trust the observations?"),
-      null,
-      [
-        options(
-          [
-            [
-              "cov",
-              T("Yazılımın verdiği kovaryans", "Covariance from the software"),
-              T(
-                "Leica'nınkiler genellikle fazla iyimserdir; aşağıda çarpan verebilirsin.",
-                "Those of Leica are usually too optimistic; you can give a factor below."
-              )
-            ],
-            [
-              "rule",
-              T("Alıcının katalog doğruluğu", "Accuracy of the receiver"),
-              T("Her baz için a mm + b ppm.", "a mm + b ppm for every baseline.")
-            ]
-          ],
-          p.w,
-          (v) => {
-            p.w = v;
-            redraw();
-          }
-        ),
-        h("div", { style: "height:14px" }),
-        form(
-          p.w === "cov"
-            ? field({
-                label: T("Kovaryans çarpanı (standart sapma)", "Factor on the standard deviations"),
-                type: "num",
-                value: p.k ?? 1,
-                on: (v) => (p.k = v)
-              })
-            : [
-                field({ label: "a", unit: "mm", type: "num", value: p.mm, on: (v) => (p.mm = v) }),
-                field({ label: "b", unit: "ppm", type: "num", value: p.ppm, on: (v) => (p.ppm = v) })
-              ],
-          conf(p),
-          field({
-            label: T("BÖHHBÜY ağ sınıfı", "Class in the Turkish regulation"),
-            type: "select",
-            value: p.cls,
-            opts: ["C1", "C2", "C3"].map((c) => [c, c]),
-            on: (v) => (p.cls = v)
-          }),
-          field({ label: T("Ağın adı", "Name of the network"), value: p.name, on: (v) => (p.name = v) }),
-          field({ label: T("Datum", "Datum"), value: p.dat ?? "TUREF (ITRF96, 2005.0)", on: (v) => (p.dat = v) })
-        )
-      ],
-      { done: true }
-    ),
-    step(
-      4,
       T("Dengele", "Adjust"),
       null,
-      h(
-        "div.bar",
-        { style: "margin-top:0" },
-        btn(
-          T("Ağı dengele", "Adjust the network"),
-          calc(p, redraw, () => {
-            const pts = p.pts
-                .filter((q) => q.name)
-                .map((q) => ({
-                  name: q.name,
-                  fixed: !!q.fixed,
-                  ...(Number.isFinite(q.x) && Number.isFinite(q.y) && Number.isFinite(q.z)
-                    ? { x: q.x, y: q.y, z: q.z }
-                    : {})
-                })),
-              vec = p.vec
-                .filter((v) => v.from && v.to && [v.dx, v.dy, v.dz].every(Number.isFinite))
-                .map((v, i) => {
-                  const d = [v.dx, v.dy, v.dz],
-                    L = Math.hypot(...d),
-                    s = (p.mm + (p.ppm * L) / 1000) / 1000,
-                    q = [0, 1, 2, 3, 4, 5].map((j) => v["q" + j]);
-                  return {
-                    id: v.id || `B${i + 1}`,
-                    from: v.from,
-                    to: v.to,
-                    d,
-                    off: !!v.off,
-                    cov:
-                      p.w === "cov" && [0, 2, 5].every((j) => q[j] > 0)
-                        ? q.map((c) => (c || 0) * 1e-6 * (p.k ?? 1) ** 2)
-                        : [s * s, 0, s * s, 0, 0, s * s]
-                  };
-                });
-            need(vec.length, "En az bir baz vektörü gir.", "Enter at least one baseline.");
-            for (const v of vec)
-              for (const n of [v.from, v.to]) if (!pts.some((q) => q.name === n)) pts.push({ name: n });
-            need(
-              pts.some((q) => q.fixed && q.x !== undefined) || pts.every((q) => q.x !== undefined),
-              "En az bir noktayı koordinatıyla birlikte sabit işaretle.",
-              "Mark at least one point with its coordinate as fixed."
-            );
-            const r = A.gnssNetwork({ points: pts, vectors: vec }, { alpha: p.alpha || 0.05 });
-            p.r = r;
-            return N.gnssNetReport(r, {
-              name: p.name,
-              cls: p.cls,
-              datum: p.dat,
-              loops: A.vectorLoops(vec.filter((v) => !v.off))
-            });
-          }),
-          { go: true }
+      [
+        h(
+          "div.bar",
+          { style: "margin-top:0" },
+          btn(T("Ağı dengele", "Adjust the network"), go, { go: true }),
+          p.out
+            ? btn(T("Yeni noktaları listeme ekle", "Add the new points to my list"), () => {
+                p.r.points
+                  .filter((q) => !q.fixed)
+                  .forEach((q) =>
+                    addPoint({
+                      name: q.name,
+                      x: Array.from(q.X),
+                      frame: "TUREF",
+                      src: M(`Ağ: ${p.name}`, `Network: ${p.name}`),
+                      s: [q.sE, q.sN, q.sU]
+                    })
+                  );
+                toast({ tr: "Noktalar eklendi.", en: "Points added." });
+              })
+            : null
         ),
-        p.out
-          ? btn(T("Yeni noktaları listeme ekle", "Add the new points to my list"), () => {
-              p.r.points
-                .filter((q) => !q.fixed)
-                .forEach((q) =>
-                  addPoint({
-                    name: q.name,
-                    x: Array.from(q.X),
-                    frame: "TUREF",
-                    src: M(`Ağ: ${p.name}`, `Network: ${p.name}`),
-                    s: [q.sE, q.sN, q.sU]
-                  })
-                );
-              toast({ tr: "Noktalar eklendi.", en: "Points added." });
+        more(
+          T("Ayarlar", "Settings"),
+          [
+            (p.w ?? "cov") === "cov"
+              ? used.length && used.every(hasQ)
+                ? T("vektörlerin kendi doğruluğu", "the accuracy of the vectors themselves")
+                : T(
+                    `doğruluğu olmayan vektöre ${p.mm} mm + ${p.ppm} ppm`,
+                    `${p.mm} mm + ${p.ppm} ppm for vectors without one`
+                  )
+              : `${p.mm} mm + ${p.ppm} ppm`,
+            T(`güven %${100 - (p.alpha || 0.05) * 100}`, `${100 - (p.alpha || 0.05) * 100} % confidence`),
+            p.cls
+          ].join(", "),
+          options(
+            [
+              [
+                "cov",
+                T("Yazılımın verdiği doğruluk", "Accuracy given by the software"),
+                T(
+                  "Kovaryansı olan her vektör kendi doğruluğuyla girer. Leica'nınkiler fazla iyimserdir, çarpan verebilirsin.",
+                  "Every vector with a covariance enters with it. Those of Leica are too optimistic; you can give a factor."
+                )
+              ],
+              [
+                "rule",
+                T("Alıcının katalog doğruluğu", "Accuracy of the receiver"),
+                T("Bütün vektörlere a mm + b ppm.", "a mm + b ppm for all vectors.")
+              ]
+            ],
+            p.w ?? "cov",
+            (v) => {
+              p.w = v;
+              redraw();
+            }
+          ),
+          h("div", { style: "height:14px" }),
+          form(
+            (p.w ?? "cov") === "cov"
+              ? field({
+                  label: T("Çarpan (standart sapma)", "Factor on the standard deviations"),
+                  type: "num",
+                  value: p.k ?? 1,
+                  on: (v) => (p.k = v)
+                })
+              : null,
+            field({ label: "a", unit: "mm", type: "num", value: p.mm, on: (v) => (p.mm = v) }),
+            field({ label: "b", unit: "ppm", type: "num", value: p.ppm, on: (v) => (p.ppm = v) }),
+            conf(p),
+            field({
+              label: T("BÖHHBÜY ağ sınıfı", "Class in the Turkish regulation"),
+              type: "select",
+              value: p.cls,
+              opts: ["C1", "C2", "C3"].map((c) => [c, c]),
+              on: (v) => (p.cls = v)
+            }),
+            field({ label: T("Ağın adı", "Name of the network"), value: p.name, on: (v) => (p.name = v) }),
+            field({ label: T("Datum", "Datum"), value: p.dat ?? "TUREF (ITRF96, 2005.0)", on: (v) => (p.dat = v) }),
+            field({
+              type: "check",
+              label: T("Kovaryans sütunlarını göster", "Show the covariance columns"),
+              value: p.q,
+              on: (v) => {
+                p.q = v;
+                redraw();
+              }
             })
-          : null
-      ),
+          )
+        )
+      ],
       { done: !!p.out }
     )
   );
@@ -375,14 +431,45 @@ export function station(root, redraw) {
     { k: "a", h: T("I. durum", "Face I") },
     { k: "b", h: T("II. durum", "Face II") }
   ];
+  const ex = async () => {
+      const X = (await examples()).station;
+      p.u = "gon";
+      p.name = "S";
+      p.rows = X.sets.flatMap((q, i) =>
+        q.map((v, j) => ({ set: String(i + 1), to: X.targets[j], a: v[0].toFixed(4), b: v[1].toFixed(4) }))
+      );
+      p.ex = true;
+      p.out = p.err = null;
+    },
+    go = calc(p, redraw, () => {
+      const m = new Map();
+      for (const q of p.rows)
+        if (q.to && (q.a || q.b))
+          (m.get(q.set) || m.set(q.set, []).get(q.set)).push({
+            to: q.to,
+            I: toRad(q.a, p.u),
+            II: q.b ? toRad(q.b, p.u) : NaN
+          });
+      const sets = [...m.values()];
+      need(
+        sets.length > 1 && sets[0].length > 1,
+        "En az iki silsile ve iki hedef gerekir.",
+        "At least two sets and two targets are needed."
+      );
+      need(
+        sets.every((q) => q.length === sets[0].length && q.every((o, i) => o.to === sets[0][i].to)),
+        "Bütün silsilelerde aynı hedefler aynı sırada olmalı.",
+        "All sets must hold the same targets in the same order."
+      );
+      return N.stationReport(A.stationAdjust(sets), { name: p.name });
+    });
   root.append(
-    head(
-      T("İstasyon dengelemesi", "Station adjustment"),
-      T(
-        "Bir noktadan birkaç silsilede iki dürbün durumunda ölçülen doğrultuların kesin değeri ve doğruluğu.",
-        "Best values and accuracy of directions measured from one station in several sets on both faces."
-      )
-    ),
+    guide("station", {
+      redraw,
+      filled: p.ex,
+      clear: wipe("station", redraw),
+      ex: [[T("Örnekle göster: ders föyü", "Show with an example: course sheet"), example(ex, go)]]
+    }),
     step(
       1,
       T("Ölçü çizelgesi", "Observations"),
@@ -406,20 +493,6 @@ export function station(root, redraw) {
         h(
           "div.bar",
           btn(
-            T("Örnek: ders föyü", "Example: course sheet"),
-            async () => {
-              const X = (await examples()).station;
-              p.u = "gon";
-              p.name = "S";
-              p.rows = X.sets.flatMap((q, i) =>
-                q.map((v, j) => ({ set: String(i + 1), to: X.targets[j], a: v[0].toFixed(4), b: v[1].toFixed(4) }))
-              );
-              p.out = null;
-              redraw();
-            },
-            { sm: true }
-          ),
-          btn(
             T("Excel ya da CSV'den al", "Import from Excel or CSV"),
             () =>
               importTable(cols, (r) => {
@@ -432,38 +505,7 @@ export function station(root, redraw) {
       ],
       { done: p.rows.some((q) => q.a) }
     ),
-    step(
-      2,
-      T("Dengele", "Adjust"),
-      null,
-      btn(
-        T("Hesapla", "Compute"),
-        calc(p, redraw, () => {
-          const m = new Map();
-          for (const q of p.rows)
-            if (q.to && (q.a || q.b))
-              (m.get(q.set) || m.set(q.set, []).get(q.set)).push({
-                to: q.to,
-                I: toRad(q.a, p.u),
-                II: q.b ? toRad(q.b, p.u) : NaN
-              });
-          const sets = [...m.values()];
-          need(
-            sets.length > 1 && sets[0].length > 1,
-            "En az iki silsile ve iki hedef gerekir.",
-            "At least two sets and two targets are needed."
-          );
-          need(
-            sets.every((q) => q.length === sets[0].length && q.every((o, i) => o.to === sets[0][i].to)),
-            "Bütün silsilelerde aynı hedefler aynı sırada olmalı.",
-            "All sets must hold the same targets in the same order."
-          );
-          return N.stationReport(A.stationAdjust(sets), { name: p.name });
-        }),
-        { go: true }
-      ),
-      { done: !!p.out }
-    )
+    step(2, T("Dengele", "Adjust"), null, btn(T("Hesapla", "Compute"), go, { go: true }), { done: !!p.out })
   );
   const b = showBox(p);
   if (b) root.append(b);
@@ -518,48 +560,85 @@ export function plane(root, redraw) {
       p.u = "gon";
       p.name = nm;
       p.sd = k === "plane" ? 5 : 3;
+      p.ex = true;
       p.out = p.err = null;
-      redraw();
-    };
+    },
+    go = calc(p, redraw, () => {
+      const pts = p.pts
+          .filter((q) => q.name)
+          .map((q) => ({
+            name: q.name,
+            fixed: !!q.fixed && !p.free,
+            ...(Number.isFinite(q.e) && Number.isFinite(q.n) ? { e: q.e, n: q.n } : {})
+          })),
+        obs = p.obs
+          .filter((o) => o.at && o.to && String(o.v ?? "").trim() !== "" && !o.off)
+          .map((o) => {
+            const t = o.type || "dir",
+              v = t === "dist" ? parseNum(o.v) : toRad(o.v, p.u);
+            need(
+              Number.isFinite(v),
+              `Ölçü okunamadı: ${o.at}–${o.to}: ${o.v}`,
+              `This value cannot be read: ${o.at}–${o.to}: ${o.v}`
+            );
+            return {
+              type: t,
+              at: o.at,
+              to: o.to,
+              ...(o.from ? { from: o.from } : {}),
+              set: o.set || "1",
+              v,
+              sigma:
+                Number.isFinite(o.s) && o.s > 0
+                  ? t === "dist"
+                    ? o.s / 1000
+                    : o.s * CC
+                  : t === "dist"
+                    ? Math.hypot(p.mm, (p.ppm * v) / 1000) / 1000
+                    : p.sd * CC
+            };
+          });
+      need(obs.length, "En az bir ölçü gir.", "Enter at least one observation.");
+      for (const o of obs) for (const n of [o.at, o.to]) if (!pts.some((q) => q.name === n)) pts.push({ name: n });
+      const r = A.planeNetwork({ points: pts, obs }, { alpha: p.alpha || 0.05, ...(p.free ? { datum: "free" } : {}) });
+      return N.planeReport(r, { name: p.name });
+    });
   root.append(
-    head(
-      T("Doğrultu–kenar ağı", "Direction and distance network"),
-      T(
-        "GNSS'in çalışmadığı yerde, örneğin kapalı alanda ya da ağaç altında, total station ölçüleriyle koordinat. Traktörün kapalı alanda göreceği işaretlerin (marker) yeri de böyle bulunur.",
-        "Coordinates from total station observations where GNSS does not work, for example indoors or under trees. The positions of the markers a tractor sees indoors are found the same way."
-      )
-    ),
+    guide("plane", {
+      redraw,
+      filled: p.ex,
+      clear: wipe("plane", redraw),
+      ex: [
+        [
+          T("Örnekle göster: ders föyü", "Show with an example: course sheet"),
+          example(() => ex("planeCourse", "49-52"), go)
+        ],
+        [T("Arazi ölçüsü: IŞIK noktası", "Field data: point IŞIK"), example(() => ex("plane", "IŞIK"), go)]
+      ]
+    }),
     step(
       1,
       T("Noktalar", "Points"),
       T(
-        "Bilinen noktaları sabit işaretle. Yeni noktanın yaklaşık koordinatını yazman gerekmez, program ölçülerden bulur.",
-        "Mark the known points as fixed. You need not give approximate coordinates of new points; the program finds them."
+        "Bilinen noktaları “sabit” işaretle ve koordinatını yaz. Yeni noktanın yalnız adını yaz.",
+        "Mark the known points as “fixed” and enter their coordinates. For a new point its name is enough."
       ),
-      [
-        grid({ cols: pc, rows: p.pts }),
-        h(
-          "div.bar",
-          btn(T("Örnek: IŞIK noktası (arazi ölçüsü)", "Example: point IŞIK (field data)"), () => ex("plane", "IŞIK"), {
-            sm: true
-          }),
-          btn(T("Örnek: ders föyü, 49 ve 52", "Example: course sheet, 49 and 52"), () => ex("planeCourse", "49-52"), {
-            sm: true
-          })
-        )
-      ],
+      [grid({ cols: pc, rows: p.pts })],
       { done: p.pts.some((q) => q.name) }
     ),
     step(
       2,
       T("Ölçüler", "Observations"),
       T(
-        "Aynı noktadan yapılan doğrultular aynı silsile numarasını taşır. σ boşsa aşağıdaki varsayılan kullanılır.",
-        "Directions measured from one station in one set carry the same set number. When σ is empty the default below is used."
+        "Her bakış bir satır. Aynı duruşta, aynı turda okunan doğrultular aynı silsile numarasını taşır.",
+        "Each sight is one row. Directions read in one round at one station carry the same set number."
       ),
       [
         grid({
-          cols: oc,
+          cols:
+            p.all || p.obs.some((q) => q.type === "ang" || Number.isFinite(q.s))
+              ? oc
+              : oc.filter((c) => c.k !== "from" && c.k !== "s"),
           rows: p.obs,
           blank: () => ({
             type: "dir",
@@ -575,36 +654,61 @@ export function plane(root, redraw) {
             value: p.u,
             opts: ANG(),
             on: (v) => (p.u = v)
-          }),
-          field({
-            label: T("Doğrultu hatası", "Direction accuracy"),
-            unit: "cc",
-            type: "num",
-            value: p.sd,
-            on: (v) => (p.sd = v)
-          }),
-          field({
-            label: T("Kenar hatası, sabit", "Distance accuracy, constant"),
-            unit: "mm",
-            type: "num",
-            value: p.mm,
-            on: (v) => (p.mm = v)
-          }),
-          field({
-            label: T("Kenar hatası, uzunlukla", "Distance accuracy, with length"),
-            unit: "ppm",
-            type: "num",
-            value: p.ppm,
-            on: (v) => (p.ppm = v)
-          }),
-          conf(p),
-          field({ label: T("Hesabın adı", "Name"), value: p.name, on: (v) => (p.name = v) }),
-          field({
-            type: "check",
-            label: T("Serbest dengeleme (hiçbir nokta sabit değil)", "Free adjustment (no point held fixed)"),
-            value: p.free,
-            on: (v) => (p.free = v)
           })
+        ),
+        more(
+          T("Ayarlar", "Settings"),
+          T(
+            `doğrultu ${p.sd} cc, uzunluk ${p.mm} mm + ${p.ppm} ppm, güven %${100 - (p.alpha || 0.05) * 100}`,
+            `directions ${p.sd} cc, distances ${p.mm} mm + ${p.ppm} ppm, ${100 - (p.alpha || 0.05) * 100} % confidence`
+          ),
+          h(
+            "p.txt",
+            T(
+              "Aletin kataloğunda yazan duyarlık. Bir satıra σ yazarsan o ölçü için o geçerli olur.",
+              "The precision in the catalogue of the instrument. A σ in a row holds for that reading alone."
+            )
+          ),
+          form(
+            field({
+              label: T("Doğrultu hatası", "Direction accuracy"),
+              unit: "cc",
+              type: "num",
+              value: p.sd,
+              on: (v) => (p.sd = v)
+            }),
+            field({
+              label: T("Uzunluk hatası, sabit", "Distance accuracy, constant"),
+              unit: "mm",
+              type: "num",
+              value: p.mm,
+              on: (v) => (p.mm = v)
+            }),
+            field({
+              label: T("Uzunluk hatası, km başına", "Distance accuracy, per km"),
+              unit: "ppm",
+              type: "num",
+              value: p.ppm,
+              on: (v) => (p.ppm = v)
+            }),
+            conf(p),
+            field({ label: T("Hesabın adı", "Name"), value: p.name, on: (v) => (p.name = v) }),
+            field({
+              type: "check",
+              label: T("Açı ve σ sütunlarını göster", "Show the columns for angles and σ"),
+              value: p.all,
+              on: (v) => {
+                p.all = v;
+                redraw();
+              }
+            }),
+            field({
+              type: "check",
+              label: T("Serbest dengeleme: hiçbir nokta sabit değil", "Free adjustment: no point is held fixed"),
+              value: p.free,
+              on: (v) => (p.free = v)
+            })
+          )
         )
       ],
       { done: p.obs.some((q) => q.v) }
@@ -613,58 +717,7 @@ export function plane(root, redraw) {
       3,
       T("Dengele", "Adjust"),
       null,
-      h(
-        "div.bar",
-        { style: "margin-top:0" },
-        btn(
-          T("Ağı dengele", "Adjust the network"),
-          calc(p, redraw, () => {
-            const pts = p.pts
-                .filter((q) => q.name)
-                .map((q) => ({
-                  name: q.name,
-                  fixed: !!q.fixed && !p.free,
-                  ...(Number.isFinite(q.e) && Number.isFinite(q.n) ? { e: q.e, n: q.n } : {})
-                })),
-              obs = p.obs
-                .filter((o) => o.at && o.to && String(o.v ?? "").trim() !== "" && !o.off)
-                .map((o) => {
-                  const t = o.type || "dir",
-                    v = t === "dist" ? parseNum(o.v) : toRad(o.v, p.u);
-                  need(
-                    Number.isFinite(v),
-                    `Ölçü okunamadı: ${o.at}–${o.to}: ${o.v}`,
-                    `This value cannot be read: ${o.at}–${o.to}: ${o.v}`
-                  );
-                  return {
-                    type: t,
-                    at: o.at,
-                    to: o.to,
-                    ...(o.from ? { from: o.from } : {}),
-                    set: o.set || "1",
-                    v,
-                    sigma:
-                      Number.isFinite(o.s) && o.s > 0
-                        ? t === "dist"
-                          ? o.s / 1000
-                          : o.s * CC
-                        : t === "dist"
-                          ? Math.hypot(p.mm, (p.ppm * v) / 1000) / 1000
-                          : p.sd * CC
-                  };
-                });
-            need(obs.length, "En az bir ölçü gir.", "Enter at least one observation.");
-            for (const o of obs)
-              for (const n of [o.at, o.to]) if (!pts.some((q) => q.name === n)) pts.push({ name: n });
-            const r = A.planeNetwork(
-              { points: pts, obs },
-              { alpha: p.alpha || 0.05, ...(p.free ? { datum: "free" } : {}) }
-            );
-            return N.planeReport(r, { name: p.name });
-          }),
-          { go: true }
-        )
-      ),
+      h("div.bar", { style: "margin-top:0" }, btn(T("Ağı dengele", "Adjust the network"), go, { go: true })),
       { done: !!p.out }
     )
   );
@@ -673,61 +726,104 @@ export function plane(root, redraw) {
 }
 export function traverse(root, redraw) {
   const p = st("traverse", () => ({ u: "gon", A: {}, R: {}, B: {}, S: {}, closed: true, rows: [{}, {}, {}] }));
-  const pt = (k, t, d) =>
-    h(
-      "div",
-      { style: "margin-bottom:12px" },
-      h("h3", { style: "margin-top:0" }, t),
-      form(
-        field({ label: T("Ad", "Name"), value: p[k].name, on: (v) => (p[k].name = v) }),
-        field({ label: T("Sağa Y", "Easting"), unit: "m", type: "num", value: p[k].e, on: (v) => (p[k].e = v) }),
-        field({ label: T("Yukarı X", "Northing"), unit: "m", type: "num", value: p[k].n, on: (v) => (p[k].n = v) })
-      )
-    );
+  const ex = async () => {
+      const X = (await examples()).traverse;
+      for (const k of "ARBS") p[k] = { ...X[k] };
+      p.u = "gon";
+      p.closed = true;
+      p.rows = X.angles.map((a, i) => ({
+        name: i === 0 ? X.A.name : i <= X.names.length ? X.names[i - 1] : X.B.name,
+        a: a.toFixed(4),
+        s: X.dists[i]
+      }));
+      p.ex = true;
+      p.out = p.err = null;
+    },
+    go = calc(p, redraw, () => {
+      const ok = (q) => q && Number.isFinite(q.e) && Number.isFinite(q.n);
+      need(
+        ok(p.A) && ok(p.R),
+        "Başlangıç noktası ve bakılan nokta gerekli.",
+        "The start point and its backsight are needed."
+      );
+      const R = p.rows.filter((q) => q.a || Number.isFinite(q.s)),
+        ang = R.filter((q) => q.a).map((q) => toRad(q.a, p.u)),
+        dst = R.map((q) => q.s).filter(Number.isFinite);
+      need(ang.every(Number.isFinite), "Açılardan biri okunamadı.", "One of the angles cannot be read.");
+      const cl = p.closed && ok(p.B),
+        o = {
+          A: { name: p.A.name || "A", e: p.A.e, n: p.A.n },
+          R: { name: p.R.name || "R", e: p.R.e, n: p.R.n },
+          B: cl ? { name: p.B.name || "B", e: p.B.e, n: p.B.n } : null,
+          S: cl && ok(p.S) ? { name: p.S.name || "S", e: p.S.e, n: p.S.n } : null,
+          angles: ang
+        };
+      need(
+        !p.closed || (cl && o.S),
+        "Bitiş noktası ve bakılan nokta gerekli; yoksa “bilinen noktada bitiyor” işaretini kaldır.",
+        "The end point and its foresight are needed; otherwise clear “ends at a known point”."
+      );
+      need(
+        ang.length === dst.length + (cl ? 1 : 0),
+        "Açı ve kenar sayısı uyuşmuyor: kapalı güzergâhta açı sayısı kenar sayısından bir fazladır.",
+        "The number of angles and sides does not match: a closed traverse has one more angle than sides."
+      );
+      const nm = R.slice(1).map((q, i) => q.name || String(i + 1));
+      const t = A.traverse({
+        A: o.A,
+        tA: A.azimuth(o.R, o.A),
+        B: o.B || undefined,
+        tB: o.S ? A.azimuth(o.B, o.S) : undefined,
+        angles: ang,
+        dists: dst,
+        names: nm.slice(0, cl ? dst.length - 1 : dst.length)
+      });
+      if (cl) t.points[t.points.length - 1].name = o.B.name;
+      return N.traverseReport(t, o);
+    });
   root.append(
-    head(
-      T("Poligon", "Traverse"),
-      T(
-        "Kırılma açıları ve kenarlarla iki bilinen nokta arasında koordinat taşıma; kapanmalar yönetmelik sınırlarıyla denetlenir.",
-        "Carrying coordinates between two known points with angles and sides; the closures are checked against the limits of the regulation."
-      )
-    ),
+    guide("traverse", {
+      redraw,
+      filled: p.ex,
+      clear: wipe("traverse", redraw),
+      ex: [[T("Örnekle göster", "Show with an example"), example(ex, go)]]
+    }),
     step(
       1,
       T("Bağlantı noktaları", "Tie points"),
-      null,
+      T(
+        "Dört nokta: yolun iki ucu ve uçlardan görünen birer bilinen nokta.",
+        "Four points: both ends of the road, and one known point visible from each end."
+      ),
       [
-        pt("A", T("Başlangıç noktası", "Start point")),
-        pt("R", T("Başlangıçta bakılan nokta", "Backsight at the start")),
+        grid({
+          fixed: true,
+          cols: [
+            { k: "lab", h: T("Görevi", "Role"), type: "label" },
+            { k: "name", h: T("Nokta", "Point") },
+            { k: "e", h: T("Sağa Y", "Easting"), u: "m", type: "num" },
+            { k: "n", h: T("Yukarı X", "Northing"), u: "m", type: "num" }
+          ],
+          rows: [
+            ["A", T("Başlangıç", "Start")],
+            ["R", T("Başlangıçta bakılan", "Seen from the start")],
+            ...(p.closed
+              ? [
+                  ["B", T("Bitiş", "End")],
+                  ["S", T("Bitişte bakılan", "Seen from the end")]
+                ]
+              : [])
+          ].map(([k, lab]) => Object.assign(p[k], { lab }))
+        }),
         field({
           type: "check",
-          label: T("Güzergâh bilinen bir noktada bitiyor", "The traverse ends at a known point"),
+          label: T("Yol bilinen bir noktada bitiyor", "The road ends at a known point"),
           value: p.closed,
           on: (v) => {
             p.closed = v;
             redraw();
           }
-        }),
-        p.closed
-          ? [pt("B", T("Bitiş noktası", "End point")), pt("S", T("Bitişte bakılan nokta", "Foresight at the end"))]
-          : null,
-        btn(
-          T("Örnek güzergâh", "Example traverse"),
-          async () => {
-            const X = (await examples()).traverse;
-            for (const k of "ARBS") p[k] = { ...X[k] };
-            p.u = "gon";
-            p.closed = true;
-            p.rows = X.angles.map((a, i) => ({
-              name: i === 0 ? X.A.name : i <= X.names.length ? X.names[i - 1] : X.B.name,
-              a: a.toFixed(4),
-              s: X.dists[i]
-            }));
-            p.out = null;
-            redraw();
-          },
-          { sm: true }
-        )
+        })
       ],
       { done: Number.isFinite(p.A.e) }
     ),
@@ -754,58 +850,9 @@ export function traverse(root, redraw) {
       ],
       { done: p.rows.some((q) => q.s) }
     ),
-    step(
-      3,
-      T("Hesapla", "Compute"),
-      null,
-      btn(
-        T("Poligonu hesapla", "Compute the traverse"),
-        calc(p, redraw, () => {
-          const ok = (q) => q && Number.isFinite(q.e) && Number.isFinite(q.n);
-          need(
-            ok(p.A) && ok(p.R),
-            "Başlangıç noktası ve bakılan nokta gerekli.",
-            "The start point and its backsight are needed."
-          );
-          const R = p.rows.filter((q) => q.a || Number.isFinite(q.s)),
-            ang = R.filter((q) => q.a).map((q) => toRad(q.a, p.u)),
-            dst = R.map((q) => q.s).filter(Number.isFinite);
-          need(ang.every(Number.isFinite), "Açılardan biri okunamadı.", "One of the angles cannot be read.");
-          const cl = p.closed && ok(p.B),
-            o = {
-              A: { name: p.A.name || "A", e: p.A.e, n: p.A.n },
-              R: { name: p.R.name || "R", e: p.R.e, n: p.R.n },
-              B: cl ? { name: p.B.name || "B", e: p.B.e, n: p.B.n } : null,
-              S: cl && ok(p.S) ? { name: p.S.name || "S", e: p.S.e, n: p.S.n } : null,
-              angles: ang
-            };
-          need(
-            !p.closed || (cl && o.S),
-            "Bitiş noktası ve bakılan nokta gerekli; yoksa “bilinen noktada bitiyor” işaretini kaldır.",
-            "The end point and its foresight are needed; otherwise clear “ends at a known point”."
-          );
-          need(
-            ang.length === dst.length + (cl ? 1 : 0),
-            "Açı ve kenar sayısı uyuşmuyor: kapalı güzergâhta açı sayısı kenar sayısından bir fazladır.",
-            "The number of angles and sides does not match: a closed traverse has one more angle than sides."
-          );
-          const nm = R.slice(1).map((q, i) => q.name || String(i + 1));
-          const t = A.traverse({
-            A: o.A,
-            tA: A.azimuth(o.R, o.A),
-            B: o.B || undefined,
-            tB: o.S ? A.azimuth(o.B, o.S) : undefined,
-            angles: ang,
-            dists: dst,
-            names: nm.slice(0, cl ? dst.length - 1 : dst.length)
-          });
-          if (cl) t.points[t.points.length - 1].name = o.B.name;
-          return N.traverseReport(t, o);
-        }),
-        { go: true }
-      ),
-      { done: !!p.out }
-    )
+    step(3, T("Hesapla", "Compute"), null, btn(T("Poligonu hesapla", "Compute the traverse"), go, { go: true }), {
+      done: !!p.out
+    })
   );
   const b = showBox(p);
   if (b) root.append(b);
@@ -819,18 +866,52 @@ export function level(root, redraw) {
     { k: "dh", h: "Δh", u: "m", type: "num" },
     { k: "s", h: T("Uzunluk", "Length"), u: "km", type: "num" }
   ];
+  const ex = async () => {
+      const X = (await examples()).level;
+      p.pts = X.points.map((q) => ({ ...q }));
+      p.obs = X.obs.map((o) => ({ from: o[0], to: o[1], dh: o[2], s: o[3] }));
+      p.name = T("örnek", "example");
+      p.ex = true;
+      p.out = p.err = null;
+    },
+    go = calc(p, redraw, () => {
+      const obs = p.obs
+        .filter((o) => o.from && o.to && Number.isFinite(o.dh) && !o.off)
+        .map((o) => ({ from: o.from, to: o.to, dh: o.dh, s: o.s }));
+      need(obs.length, "En az bir yükseklik farkı gir.", "Enter at least one height difference.");
+      const pts = p.pts
+        .filter((q) => q.name)
+        .map((q) => ({
+          name: q.name,
+          H: Number.isFinite(q.H) ? q.H : undefined,
+          fixed: !!q.fixed && Number.isFinite(q.H)
+        }));
+      need(
+        pts.some((q) => q.fixed),
+        "En az bir röperi yüksekliğiyle sabit işaretle.",
+        "Mark at least one benchmark with its height as fixed."
+      );
+      for (const o of obs) for (const n of [o.from, o.to]) if (!pts.some((q) => q.name === n)) pts.push({ name: n });
+      return N.levelReport(A.levelNetwork({ points: pts, obs }, { mmkm: p.km, alpha: p.alpha || 0.05 }), {
+        name: p.name,
+        loops: A.levelLoops(obs, p.lim),
+        limit: p.lim
+      });
+    });
   root.append(
-    head(
-      T("Nivelman", "Levelling"),
-      T(
-        "Yükseklik farklarından oluşan düşey ağın dengelemesi, lup kapanmaları ve sınır denetimi.",
-        "Adjustment of a vertical network from height differences, with loop closures and limits."
-      )
-    ),
+    guide("level", {
+      redraw,
+      filled: p.ex,
+      clear: wipe("level", redraw),
+      ex: [[T("Örnekle göster", "Show with an example"), example(ex, go)]]
+    }),
     step(
       1,
       T("Röperler ve noktalar", "Benchmarks and points"),
-      T("Yüksekliği bilinen röperi sabit işaretle.", "Mark benchmarks of known height as fixed."),
+      T(
+        "Yüksekliği bilinen röperi “sabit” işaretle ve yüksekliğini yaz. Yeni noktanın yalnız adını yaz.",
+        "Mark a benchmark of known height as “fixed” and enter its height. For a new point its name is enough."
+      ),
       [
         grid({
           cols: [
@@ -839,22 +920,7 @@ export function level(root, redraw) {
             { k: "H", h: "H", u: "m", type: "num" }
           ],
           rows: p.pts
-        }),
-        h(
-          "div.bar",
-          btn(
-            T("Örnek nivelman ağı", "Example levelling network"),
-            async () => {
-              const X = (await examples()).level;
-              p.pts = X.points.map((q) => ({ ...q }));
-              p.obs = X.obs.map((o) => ({ from: o[0], to: o[1], dh: o[2], s: o[3] }));
-              p.name = T("örnek", "example");
-              p.out = p.err = null;
-              redraw();
-            },
-            { sm: true }
-          )
-        )
+        })
       ],
       { done: p.pts.some((q) => q.fixed && Number.isFinite(q.H)) }
     ),
@@ -862,8 +928,8 @@ export function level(root, redraw) {
       2,
       T("Yükseklik farkları", "Height differences"),
       T(
-        "Gidiş-dönüş ortalamasını ve geçki uzunluğunu yaz.",
-        "Enter the mean of the double run and the length of the line."
+        "Her satır iki nokta arasıdır: gidiş dönüş ortalaması ve yolun uzunluğu. Yokuş yukarı artı, aşağı eksi.",
+        "Each row joins two points: the mean of both runs and the length of the line. Uphill plus, downhill minus."
       ),
       [
         grid({ cols: oc, rows: p.obs }),
@@ -879,70 +945,60 @@ export function level(root, redraw) {
             { sm: true }
           )
         ),
-        h("div", { style: "height:10px" }),
-        form(
-          field({
-            label: T("1 km'nin hatası", "Error of 1 km"),
-            unit: "mm",
-            type: "num",
-            value: p.km,
-            on: (v) => (p.km = v)
-          }),
-          field({
-            label: T("Nivelman türü", "Kind of levelling"),
-            type: "select",
-            value: p.lim,
-            opts: [
-              [15, T("Ana nivelman, 15√L", "Main levelling, 15√L")],
-              [18, T("Ara nivelman, 18√L", "Intermediate levelling, 18√L")]
-            ],
-            on: (v) => (p.lim = +v)
-          }),
-          conf(p),
-          field({ label: T("Ağın adı", "Name of the network"), value: p.name, on: (v) => (p.name = v) })
+        more(
+          T("Ayarlar", "Settings"),
+          T(
+            `1 km'de ${p.km} mm, sınır ${p.lim}√L mm, güven %${100 - (p.alpha || 0.05) * 100}`,
+            `${p.km} mm per km, limit ${p.lim}√L mm, ${100 - (p.alpha || 0.05) * 100} % confidence`
+          ),
+          form(
+            field({
+              label: T("1 km'nin hatası", "Error of 1 km"),
+              unit: "mm",
+              type: "num",
+              value: p.km,
+              on: (v) => (p.km = v)
+            }),
+            field({
+              label: T("Nivelman türü", "Kind of levelling"),
+              type: "select",
+              value: p.lim,
+              opts: [
+                [15, T("Ana nivelman, 15√L", "Main levelling, 15√L")],
+                [18, T("Ara nivelman, 18√L", "Intermediate levelling, 18√L")]
+              ],
+              on: (v) => (p.lim = +v)
+            }),
+            conf(p),
+            field({ label: T("Ağın adı", "Name of the network"), value: p.name, on: (v) => (p.name = v) })
+          )
         )
       ],
       { done: p.obs.some((q) => Number.isFinite(q.dh)) }
     ),
-    step(
-      3,
-      T("Dengele", "Adjust"),
-      null,
-      btn(
-        T("Ağı dengele", "Adjust the network"),
-        calc(p, redraw, () => {
-          const obs = p.obs
-            .filter((o) => o.from && o.to && Number.isFinite(o.dh) && !o.off)
-            .map((o) => ({ from: o.from, to: o.to, dh: o.dh, s: o.s }));
-          need(obs.length, "En az bir yükseklik farkı gir.", "Enter at least one height difference.");
-          const pts = p.pts
-            .filter((q) => q.name)
-            .map((q) => ({
-              name: q.name,
-              H: Number.isFinite(q.H) ? q.H : undefined,
-              fixed: !!q.fixed && Number.isFinite(q.H)
-            }));
-          need(
-            pts.some((q) => q.fixed),
-            "En az bir röperi yüksekliğiyle sabit işaretle.",
-            "Mark at least one benchmark with its height as fixed."
-          );
-          for (const o of obs)
-            for (const n of [o.from, o.to]) if (!pts.some((q) => q.name === n)) pts.push({ name: n });
-          return N.levelReport(A.levelNetwork({ points: pts, obs }, { mmkm: p.km, alpha: p.alpha || 0.05 }), {
-            name: p.name,
-            loops: A.levelLoops(obs, p.lim),
-            limit: p.lim
-          });
-        }),
-        { go: true }
-      ),
-      { done: !!p.out }
-    )
+    step(3, T("Dengele", "Adjust"), null, btn(T("Ağı dengele", "Adjust the network"), go, { go: true }), {
+      done: !!p.out
+    })
   );
   const b = showBox(p);
   if (b) root.append(b);
 }
+// example numbers of the small computations: points of the ITU Ayazağa network, angles in gon that fit them
+const Q1 = { Ae: 417956.827, An: 4552442.247, Be: 418029.471, Bn: 4552217.951, Ce: 417866.834, Cn: 4552341.236 },
+  SMALL = {
+    inv: { Ae: Q1.Ae, An: Q1.An, Be: Q1.Be, Bn: Q1.Bn },
+    pol: { Ae: Q1.Ae, An: Q1.An, t: "180.0601", s: 235.767 },
+    fwd: { Ae: Q1.Ae, An: Q1.An, Be: Q1.Be, Bn: Q1.Bn, al: "66.2694", be: "58.7510" },
+    res: { Ae: Q1.Be, An: Q1.Bn, Be: Q1.Ce, Bn: Q1.Cn, Ce: Q1.Ae, Cn: Q1.An, al: "52.0082", be: "28.3492" },
+    arc: { Ae: Q1.Ae, An: Q1.An, Be: Q1.Be, Bn: Q1.Bn, ra: 180.5, rb: 210.25 },
+    trig: { s: 182.436, z: "97.4130", i: 1.55, t: 1.7, HA: 113.319 },
+    recip: { s: 182.436, zab: "97.4130", zba: "102.5877", ia: 1.55, tb: 1.55, ib: 1.62, ta: 1.62 },
+    tower: { b: 25, z1: "78.4210", z2: "69.8500", i1: 1.55, i2: 1.6 },
+    sine: { b: 120.45, al: "62.3150", be: "71.8420" },
+    area: {
+      txt: "1  417621.85  4552636.17\n2  417956.83  4552442.25\n3  418029.47  4552217.95\n4  417866.83  4552341.24"
+    }
+  };
 export function basic(root, redraw) {
   const p = st("basic", () => ({ k: "inv", u: "gon", v: {} })),
     v = p.v,
@@ -1223,14 +1279,9 @@ export function basic(root, redraw) {
     ]
   };
   const c = K[p.k];
+  let go;
   root.append(
-    head(
-      T("Temel ödevler", "Basic problems"),
-      T(
-        "Elle yapılan küçük hesaplar: açıklık, kestirmeler, trigonometrik yükseklik, ulaşılamayan noktalar, alan.",
-        "Small tasks by hand: azimuth, intersections, heights by angle, points out of reach, area."
-      )
-    ),
+    guide("basic", { redraw, ex: [] }),
     panel(
       null,
       options(
@@ -1253,7 +1304,7 @@ export function basic(root, redraw) {
         "div.bar",
         btn(
           T("Hesapla", "Compute"),
-          calc(p, redraw, () => {
+          (go = calc(p, redraw, () => {
             const R = new Report({
               kind: "basic",
               title: M(
@@ -1288,9 +1339,15 @@ export function basic(root, redraw) {
               M("Noktaların planı.", "Plan of the points.")
             );
             return R;
-          }),
+          })),
           { go: true }
-        )
+        ),
+        btn(T("Örnek sayıları yaz", "Fill in example numbers"), () => {
+          p.v = { ...SMALL[p.k] };
+          p.u = "gon";
+          p.out = p.err = null;
+          redraw();
+        })
       )
     )
   );

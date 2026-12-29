@@ -20,7 +20,8 @@ export const TYPE = {
   MISSION: 7,
   STATUS: 8,
   COMMAND: 9,
-  POINTS: 10
+  POINTS: 10,
+  CODES: 11
 };
 export function newPairCode() {
   const r = new Uint8Array(25),

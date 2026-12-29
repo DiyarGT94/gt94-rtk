@@ -4,7 +4,6 @@ import {
   T,
   S,
   st,
-  head,
   step,
   panel,
   btn,
@@ -24,6 +23,7 @@ import { M } from "../../core/msg.js";
 import * as I from "../../core/indoor.js";
 import { indoorReport } from "../../core/reports-indoor.js";
 import { ecef2geo, tm3 } from "../../core/geo.js";
+import { guide, more } from "../guide.js";
 const G = Math.PI / 200,
   D = Math.PI / 180,
   ANG = () => [
@@ -96,22 +96,44 @@ export function indoor(root, redraw) {
       p.out = p.err = null;
       redraw();
     };
+  const example = async () => {
+    p.known = EX.known.map((q) => ({ ...q }));
+    p.tool = "total";
+    p.u = "gon";
+    const nm = (v) => (v === "DIREK" ? T("DIREK", "POST") : v);
+    p.rows = EX.total.rows.map((r) => ({
+      at: nm(r[0]),
+      to: nm(r[1]),
+      hz: r[2],
+      z: r[3],
+      s: +r[4],
+      i: r[5],
+      t: r[6]
+    }));
+    p.name = T("ahır", "barn");
+    p.origin = "DOCK";
+    p.axis = "M2";
+    p.ex = true;
+    go(p.rows);
+  };
   root.append(
-    head(
-      T("Kapalı alan", "Closed space"),
-      T(
-        "Çatı altında uydu yoktur. Kapının önünde GNSS ile iki nokta ölç; içerideki işaretlerin, engellerin ve şarj yerinin koordinatını buradan içeri taşı. Total station yoksa teodolit, metre, hatta pusula da olur.",
-        "There are no satellites under a roof. Measure two points with GNSS in front of the door and carry the coordinates inside to the markers, obstacles and the charging dock. Without a total station a theodolite, a tape or even a compass will do."
-      )
-    )
+    guide("indoor", {
+      redraw,
+      filled: p.ex,
+      clear: () => {
+        delete S.page.indoor;
+        redraw();
+      },
+      ex: [[T("Örnekle göster: bir ahır", "Show with an example: a barn"), example]]
+    })
   );
   root.append(
     step(
       1,
       T("Dışarıda bilinen noktalar", "Known points outside"),
       T(
-        "Birbirini gören en az iki nokta. Aralarındaki uzaklık ne kadar büyükse içerideki yön o kadar doğru olur: kapı önünde 10 metre iyi bir başlangıçtır.",
-        "At least two points that see each other. The longer the distance between them, the better the direction inside: 10 metres in front of the door is a good start."
+        "Kapının önünde GNSS ile ölçtüğün iki nokta. Aralarındaki uzaklık ne kadar büyükse içerideki yön o kadar doğru olur.",
+        "The two points you measured with GNSS in front of the door. The longer the distance between them, the better the direction inside."
       ),
       [
         grid({ cols: kc, rows: p.known }),
@@ -137,31 +159,7 @@ export function indoor(root, redraw) {
                   ),
                 { sm: true }
               )
-            : null,
-          btn(
-            T("Örnek: ahır", "Example: barn"),
-            () => {
-              p.known = EX.known.map((q) => ({ ...q }));
-              p.tool = "total";
-              p.u = "gon";
-              const nm = (v) => (v === "DIREK" ? T("DIREK", "POST") : v);
-              p.rows = EX.total.rows.map((r) => ({
-                at: nm(r[0]),
-                to: nm(r[1]),
-                hz: r[2],
-                z: r[3],
-                s: +r[4],
-                i: r[5],
-                t: r[6]
-              }));
-              p.name = T("ahır", "barn");
-              p.origin = "DOCK";
-              p.axis = "M2";
-              p.out = p.err = null;
-              redraw();
-            },
-            { sm: true }
-          )
+            : null
         )
       ],
       { done: p.known.filter((q) => q.name && Number.isFinite(q.e)).length > 1 }
@@ -307,29 +305,35 @@ export function indoor(root, redraw) {
                   "About 6° east in Istanbul. Enter 0 if the phone shows true north."
                 )
               })
-            : null,
-          field({ label: T("Yerin adı", "Name of the place"), value: p.name, on: (v) => (p.name = v) }),
-          field({
-            label: T("Robot çerçevesi: başlangıç noktası", "Robot frame: origin"),
-            value: p.origin,
-            ph: "DOCK",
-            on: (v) => (p.origin = v.trim())
-          }),
-          field({
-            label: T("Robot çerçevesi: x ekseninin baktığı nokta", "Robot frame: x axis points to"),
-            value: p.axis,
-            on: (v) => (p.axis = v.trim()),
-            help: T(
-              "İsteğe bağlı. Traktör yazılımı içeride metre cinsinden küçük koordinatlarla çalışır.",
-              "Optional. Inside, the tractor's software works with small coordinates in metres."
-            )
-          })
+            : null
+        ),
+        more(
+          T("Traktörün iç çerçevesi", "The tractor's own frame inside"),
+          p.origin ? `${p.origin} → ${p.axis || "?"}` : T("isteğe bağlı", "optional"),
+          form(
+            field({ label: T("Yerin adı", "Name of the place"), value: p.name, on: (v) => (p.name = v) }),
+            field({
+              label: T("Robot çerçevesi: başlangıç noktası", "Robot frame: origin"),
+              value: p.origin,
+              ph: "DOCK",
+              on: (v) => (p.origin = v.trim())
+            }),
+            field({
+              label: T("Robot çerçevesi: x ekseninin baktığı nokta", "Robot frame: x axis points to"),
+              value: p.axis,
+              on: (v) => (p.axis = v.trim()),
+              help: T(
+                "İsteğe bağlı. Traktör yazılımı içeride metre cinsinden küçük koordinatlarla çalışır.",
+                "Optional. Inside, the tractor's software works with small coordinates in metres."
+              )
+            })
+          )
         )
       ],
       { done: rows.some((r) => r.to) }
     )
   );
-  const go = () => {
+  const go = (rows = p.tool === "tape" ? p.tape : p.tool === "rough" ? p.rough : p.rows) => {
     p.err = null;
     try {
       const known = p.known.filter((q) => q.name && Number.isFinite(q.e) && Number.isFinite(q.n));
@@ -416,7 +420,7 @@ export function indoor(root, redraw) {
       h(
         "div.bar",
         { style: "margin-top:0" },
-        btn(T("Koordinatları bul", "Find the coordinates"), go, { go: true }),
+        btn(T("Koordinatları bul", "Find the coordinates"), () => go(), { go: true }),
         p.out
           ? btn("CSV", () => {
               const F = p.origin && p.axis ? I.localFrame(p.r.points, p.origin, p.axis) : null;

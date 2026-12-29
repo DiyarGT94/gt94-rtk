@@ -4,12 +4,15 @@ import { ambient, setOrbits } from "./sky.js";
 import { MARK_LIVE } from "../core/mark.js";
 import { SecureLink } from "../core/link.js";
 import home from "./pages/home.js";
-import { data, ppp, rel, epoch } from "./pages/gnss.js";
-import { gnssnet, station, plane, traverse, level, basic } from "./pages/nets.js";
+import { data } from "./pages/gnss.js";
+import { project, goalPage } from "./pages/project.js";
+import { findServer } from "./account.js";
+import { hub, gnssnet, station, plane, traverse, level, basic } from "./pages/nets.js";
 import { indoor } from "./pages/indoor.js";
 import { datum, geoid } from "./pages/surface.js";
 import { tropo, vapour } from "./pages/atmos.js";
-import { live, field } from "./pages/field.js";
+import { field } from "./pages/field.js";
+import { saha, nokta, sabit, gezici, live } from "./pages/saha.js";
 import { theory, reports } from "./pages/docs.js";
 const P = (d) =>
   `<svg viewBox="0 0 24 24" aria-hidden="true">${d
@@ -31,16 +34,21 @@ const NAV = [
     t: ["Projem", "My project"],
     ic: "M6 4v17M6 5h11.500l-2.500 3.800 2.500 3.700H6",
     pages: [
-      ["ppp", ppp, "Statik nokta (PPP)", "Static point (PPP)"],
-      ["rel", rel, "Baz ve kinematik (RTK)", "Baseline and RTK"],
-      ["epoch", epoch, "Epok dengelemesi", "Epoch adjustment"],
-      ["data", data, "Dosyalar ve ürünler", "Files and products"]
+      ["proje", project, "Proje", "Project"],
+      ["data", data, "Dosya araçları", "File tools"]
     ]
   },
   {
     t: ["Saha: ölç ve paylaş", "Field: measure and share"],
     ic: "M12 11.500 7.500 21M12 11.500 16.500 21M12 11.500V21M4.800 9.500a7.200 7.200 0 0 1 14.400 0M8 9.800a4 4 0 0 1 8 0",
-    pages: [["live", live, "Canlı ağ", "Live network"]]
+    flow: true,
+    pages: [
+      ["saha", saha, "Ölç", "Measure"],
+      ["nokta", nokta, "Koordinat", "Coordinate"],
+      ["sabit", sabit, "Sabit istasyon", "Base"],
+      ["gezici", gezici, "Araçlar", "Machines"],
+      ["live", live, "Canlı izle", "Watch live"]
+    ]
   },
   {
     t: ["Görevler", "Missions"],
@@ -48,32 +56,22 @@ const NAV = [
     pages: [["field", field, "Tarla ve uçuş planı", "Field and flight plan"]]
   },
   {
-    t: ["Ağ ve yersel ölçü", "Networks and terrestrial"],
+    t: ["Ağlar ve hesaplar", "Networks and tools"],
     ic: "M6.600 17.600 11 7.200M13 7.200l4.400 10.400M7.500 19h9|o12,5.400,2|o5.700,19,2|o18.300,19,2",
+    hub: true,
     pages: [
-      ["gnssnet", gnssnet, "GNSS ağı", "GNSS network"],
-      ["plane", plane, "Doğrultu–kenar ağı", "Directions and distances"],
+      ["aglar", hub, "Ne ölçtün?", "What did you measure?"],
+      ["indoor", indoor, "Kapalı alan", "Closed space"],
+      ["plane", plane, "Doğrultu ve kenar", "Directions and distances"],
       ["traverse", traverse, "Poligon", "Traverse"],
       ["level", level, "Nivelman", "Levelling"],
-      ["indoor", indoor, "Kapalı alan", "Closed space"],
-      ["station", station, "İstasyon", "Station"],
-      ["basic", basic, "Temel ödevler", "Basic problems"]
-    ]
-  },
-  {
-    t: ["Koordinat ve yükseklik", "Coordinates and height"],
-    ic: "M5 4v15h15M5 19 13.500 10.500M3 6l2-2 2 2M18 17l2 2-2 2|o15.500,8.500,2",
-    pages: [
+      ["gnssnet", gnssnet, "GNSS ağı", "GNSS network"],
+      ["station", station, "Çok silsile", "Several sets"],
+      ["basic", basic, "Küçük hesaplar", "Small computations"],
       ["datum", datum, "Koordinat dönüşümü", "Coordinate conversion"],
-      ["geoid", geoid, "Yerel geoit", "Local geoid"]
-    ]
-  },
-  {
-    t: ["Atmosfer", "Atmosphere"],
-    ic: "M7.500 16.500h9.700a3.800 3.800 0 0 0 .5-7.600A5.800 5.800 0 0 0 6.600 10.300a3.200 3.200 0 0 0 .9 6.200zM9 19v1.500M12.500 19v2M16 19v1.500",
-    pages: [
-      ["tropo", tropo, "Troposfer modelleri", "Troposphere models"],
-      ["vapour", vapour, "Su buharı ve yağış", "Water vapour and rain"]
+      ["geoid", geoid, "Yerel geoit", "Local geoid"],
+      ["vapour", vapour, "Su buharı ve yağış", "Water vapour and rain"],
+      ["tropo", tropo, "Troposfer modelleri", "Troposphere models"]
     ]
   },
   {
@@ -86,6 +84,16 @@ const NAV = [
   }
 ];
 const PAGES = Object.fromEntries(NAV.flatMap((g) => g.pages.map((p) => [p[0], { g, p }])));
+// addresses of earlier versions, kept alive
+PAGES.statik = PAGES.saha;
+S.has = (id) => id in PAGES;
+for (const [id, goal] of [
+  ["ppp", "ppp"],
+  ["rel", "rel"],
+  ["rtk", "rtk"],
+  ["epoch", "epoch"]
+])
+  PAGES[id] = { g: NAV[1], p: ["proje", goalPage(goal), "Proje", "Project"] };
 let cur = null,
   main,
   side,
@@ -252,20 +260,28 @@ export function show() {
   const { g, p } = PAGES[id],
     mark = (a, on) => (on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   document.title = `geodazi · ${T(p[2], p[3])}`;
-  side.querySelectorAll("[data-p]").forEach((a) => mark(a, a.dataset.p === id));
+  side.querySelectorAll("[data-p]").forEach((a) => mark(a, a.dataset.p === p[0]));
   side.querySelectorAll(".grp").forEach((d) => {
     d.classList.toggle("on", d.dataset.g === g.pages[0][0]);
     mark(d.firstChild, d.dataset.g === g.pages[0][0]);
   });
   const w = h(
     "div.wrap",
-    g.pages.length > 1
-      ? h(
-          "nav.tabs",
-          { "aria-label": T(...g.t) },
-          g.pages.map((q) => h("a", { href: "#" + q[0], "aria-current": q[0] === id ? "page" : null }, T(q[2], q[3])))
-        )
-      : null
+    g.flow
+      ? null
+      : g.hub
+        ? id === g.pages[0][0]
+          ? null
+          : h("a.back", { href: "#" + g.pages[0][0] }, "‹ " + T(...g.pages[0].slice(2)))
+        : g.pages.length > 1
+          ? h(
+              "nav.tabs",
+              { "aria-label": T(...g.t) },
+              g.pages.map((q) =>
+                h("a", { href: "#" + q[0], "aria-current": q[0] === p[0] ? "page" : null }, T(q[2], q[3]))
+              )
+            )
+          : null
   );
   clear(main).append(w, foot());
   try {
@@ -276,7 +292,8 @@ export function show() {
       h("div.note.bad", (ui.lang === "tr" ? "Bu bölüm açılamadı: " : "This section could not be opened: ") + e.message)
     );
   }
-  scrollTo(0, y);
+  scrollTo(0, S.top ? 0 : y);
+  S.top = false;
   if (S.jump) {
     S.jump = false;
     const L = w.querySelectorAll("section.rep"),
@@ -334,14 +351,5 @@ fetch(asset("data/orbits.json"))
         .then((buf) => addFiles([{ name: rec, buf }]))
         .catch((e) => toast(e.message));
   });
-if (/^(localhost|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|.*\.local$)/.test(location.hostname))
-  fetch("/api/status")
-    .then((r) => (r.ok ? r.json() : null))
-    .then((s) => {
-      if (s?.app === "geodazi") {
-        S.helper = s;
-        show();
-      }
-    })
-    .catch(() => {});
+findServer().then((ok) => ok && main && show());
 globalThis.geodazi = { S, SecureLink };

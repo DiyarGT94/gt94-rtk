@@ -28,19 +28,22 @@ export class Rehearsal {
       badDoppler = false,
       slipEvery = 0,
       more = [],
-      second = null
+      second = null,
+      push = null
     } = {}
   ) {
-    this.more = more.map((m, i) => ({
-      speed: 1,
-      s: 0,
-      lever: null,
-      ...m,
-      amb: {},
-      d0: null,
-      w: new RtcmWriter(4 + i),
-      clk: 3.7e-6 + i * 1.3e-6
-    }));
+    this.push = push;
+    /* push: {at: seconds after the start, d: [east, north, up]}, somebody knocks the tripod of the base */ this.more =
+      more.map((m, i) => ({
+        speed: 1,
+        s: 0,
+        lever: null,
+        ...m,
+        amb: {},
+        d0: null,
+        w: new RtcmWriter(4 + i),
+        clk: 3.7e-6 + i * 1.3e-6
+      }));
     /* further machines; lever: a second antenna on the first machine, [forward, right] in metres */ this.b2 =
       second && { amb: {}, w: new RtcmWriter(3), clk: -4.4e-6 };
     this.second = second;
@@ -57,7 +60,7 @@ export class Rehearsal {
     this.nL = noiseL;
     const d0 = Math.floor(obs.ep[0].t / 86400) * 86400;
     this.k = obs.ep.findIndex((e) => e.t >= d0 + from);
-    this.t = Math.ceil(obs.ep[this.k].t);
+    this.t = this.t0 = Math.ceil(obs.ep[this.k].t);
     this.w = [new RtcmWriter(1), new RtcmWriter(2)];
     this.amb = {};
     const g = ecef2geo(...base);
@@ -76,7 +79,7 @@ export class Rehearsal {
     while (this.k < E.length - 2 && E[this.k + 1].t < t) this.k++;
     const a = E[this.k],
       b = E[this.k + 1];
-    if (!b || b.t - a.t > 31) return null;
+    if (!b || b.t - a.t > 31 || t > b.t) return null;
     const w = (t - a.t) / (b.t - a.t),
       key = this.k;
     if (this.key !== key) {
@@ -85,8 +88,10 @@ export class Rehearsal {
       this.Lb = new Map(ObsStore.list(b, this.o.types).map((o) => [o.sat + o.code, o]));
     }
     const geo = {},
+      // one set of orbit elements for the whole interval: where a new one takes over in between, its small step would look like a movement of the pillar
       rho = (s, tt, P) => {
-        const q = this.eph.state(s, tt, -P / C);
+        const eph = this.eph.select(s, a.t),
+          q = eph && this.eph.state(s, tt, -P / C, { eph });
         if (!q || q.hlth) return null;
         const { r, e } = sagnacRange(q.p, this.A);
         return { r: r - C * q.clk, e };
@@ -190,11 +195,13 @@ export class Rehearsal {
         return rtcmObs(u);
       },
       drift = 1e-9 * (t % 1000);
-    const base = L.map((o) => ({
+    const kick = this.push && t - this.t0 >= this.push.at ? enu2ecef(this.R, this.push.d) : [0, 0, 0],
+      kr = (o) => -(o.e[0] * kick[0] + o.e[1] * kick[1] + o.e[2] * kick[2]),
+      base = L.map((o) => ({
         sat: o.sat,
         code: o.code,
-        P: o.P + this.nP * gauss(),
-        L: o.L + (this.nL * gauss()) / (C / o.f),
+        P: o.P + kr(o) + this.nP * gauss(),
+        L: o.L + (kr(o) + this.nL * gauss()) / (C / o.f),
         D: o.D,
         S: o.S,
         lli: 0

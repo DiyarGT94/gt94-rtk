@@ -4,7 +4,6 @@ import {
   T,
   S,
   st,
-  head,
   step,
   panel,
   btn,
@@ -25,6 +24,7 @@ import * as D from "../../core/datum.js";
 import * as E from "../../core/geo.js";
 import * as N from "../../core/reports-net.js";
 import { geoidModel, compareMethods, geoidGrid } from "../../core/geoid.js";
+import { guide, more } from "../guide.js";
 const R2D = 180 / Math.PI,
   need = (ok, tr, en) => {
     if (!ok) throw { msg: M(tr, en) };
@@ -67,8 +67,7 @@ const coordTable = (R, x, cap, Ell = E.ELL.GRS80) => {
     { caption: cap }
   );
 };
-export function datum(root, redraw) {
-  const p = st("datum", () => ({
+const DATUM0 = () => ({
     tab: "pt",
     C: {},
     from: "ITRF2020",
@@ -80,15 +79,56 @@ export function datum(root, redraw) {
     E: {},
     dir: "ed",
     H: { type: "helmert", rows: [{}, {}, {}, {}], nw: [{}], from: "ED50", to: "TUREF" }
-  }));
+  }),
+  datum0 = (_, tab) => (S.page.datum = { ...DATUM0(), tab });
+// the buttons of the page as it was drawn last: an example changes the tab, draws the page again and then presses one of them
+const GO = {};
+export function datum(root, redraw) {
+  const p = st("datum", DATUM0);
+  const go = GO,
+    wipe = () => {
+      const t = p.tab;
+      delete S.page.datum;
+      datum0(p, t);
+      redraw();
+    };
   root.append(
-    head(
-      T("Koordinat dönüşümü", "Coordinate conversion"),
-      T(
-        "Aynı nokta, farklı çerçeve, epok ve izdüşüm. Her adımda ne kadar değiştiği yazılır.",
-        "The same point in another frame, epoch and projection. Each step says how much it changed."
-      )
-    ),
+    guide("datum", {
+      redraw,
+      filled: p.ex,
+      clear: wipe,
+      ex: [
+        [
+          T("Örnekle göster: ISTA, bugünden 2005'e", "Show with an example: ISTA, from today to 2005"),
+          () => {
+            Object.assign(p, {
+              tab: "pt",
+              C: { kind: "xyz", x: 4208829.9159, y: 2334850.6575, z: 4171267.442 },
+              from: "ITRF2020",
+              to: "TUREF",
+              e0: 2025.979,
+              plate: "own",
+              v: [-17.58, 14.99, 10.35],
+              ex: true
+            });
+            redraw();
+            go.pt();
+          }
+        ],
+        [
+          T("Eski paftadan TUREF'e, dört ortak nokta", "From an old map to TUREF, four common points"),
+          async () => {
+            const X = await examples();
+            p.tab = "hel";
+            p.H.rows = X.helmert.map(([name, e1, n1, e2, n2]) => ({ name, e1, n1, e2, n2 }));
+            p.H.nw = X.helmertNew.map(([name, e, n]) => ({ name, e, n }));
+            p.ex = true;
+            redraw();
+            go.hel();
+          }
+        ]
+      ]
+    }),
     panel(
       null,
       options(
@@ -189,7 +229,7 @@ export function datum(root, redraw) {
           "div.bar",
           btn(
             T("Dönüştür", "Convert"),
-            calc(p, "out", redraw, () => {
+            (go.pt = calc(p, "out", redraw, () => {
               const x = coordXyz(p.C);
               need(x, "Koordinatı eksiksiz gir.", "Enter the complete coordinate.");
               const f0 = p.from === "TUREF" ? "ITRF96" : p.from,
@@ -255,7 +295,7 @@ export function datum(root, redraw) {
                   )
                 );
               return R;
-            }),
+            })),
             { go: true }
           )
         )
@@ -363,19 +403,7 @@ export function datum(root, redraw) {
         ),
         [
           grid({ cols: c, rows: q.rows }),
-          h(
-            "div.bar",
-            btn(
-              T("Örnek: arazi ölçüsü, dört nokta", "Example: field data, four points"),
-              async () => {
-                const X = await examples();
-                q.rows = X.helmert.map(([name, e1, n1, e2, n2]) => ({ name, e1, n1, e2, n2 }));
-                q.nw = X.helmertNew.map(([name, e, n]) => ({ name, e, n }));
-                redraw();
-              },
-              { sm: true }
-            )
-          ),
+          h("div", { style: "height:14px" }),
           form(
             field({ label: T("1. sistemin adı", "Name of system 1"), value: q.from, on: (v) => (q.from = v) }),
             field({ label: T("2. sistemin adı", "Name of system 2"), value: q.to, on: (v) => (q.to = v) }),
@@ -413,7 +441,7 @@ export function datum(root, redraw) {
         null,
         btn(
           T("Dönüşümü hesapla", "Compute the transformation"),
-          calc(p, "hel", redraw, () => {
+          (go.hel = calc(p, "hel", redraw, () => {
             const P = q.rows
                 .filter((r) => [r.e1, r.n1, r.e2, r.n2].every(Number.isFinite))
                 .map((r, i) => ({ ...r, name: r.name || String(i + 1) })),
@@ -435,7 +463,7 @@ export function datum(root, redraw) {
                 .filter((x) => Number.isFinite(x.e) && Number.isFinite(x.n))
                 .map((x) => ({ name: x.name, ...r.apply(x.e, x.n) }))
             });
-          }),
+          })),
           { go: true }
         ),
         { done: !!p.hel }
@@ -471,14 +499,43 @@ export function geoid(root, redraw) {
       { k: "h", h: "h", u: "m", type: "num" },
       { k: "H", h: "H", u: "m", type: "num" }
     ];
+  const ex = async () => {
+      const X = await examples();
+      p.rows = X.geoid.map(([name, e, n, hh, H, use]) => ({ name, e, n, h: hh, H, use }));
+      p.nw = X.geoidNew.map(([name, e, n, hh]) => ({ name, e, n, h: hh }));
+      p.name = "Ayazağa";
+      p.ex = true;
+      go();
+    },
+    go = calc(p, "out", redraw, () => {
+      const P = p.rows
+        .filter((r) => [r.e, r.n, r.h, r.H].every(Number.isFinite))
+        .map((r, i) => ({ ...r, name: r.name || String(i + 1), use: r.use || "ctrl" }));
+      need(
+        P.filter((r) => r.use === "ctrl").length >= 3,
+        "En az üç dayanak noktası gir.",
+        "Enter at least three control points."
+      );
+      const r = geoidModel(P, { method: p.method, degree: p.deg });
+      p.r = r;
+      return N.geoidReport(r, {
+        name: p.name,
+        compare: p.cmp ? compareMethods(P, { degree: p.deg }) : null,
+        points: p.nw
+          .filter((x) => Number.isFinite(x.e) && Number.isFinite(x.n))
+          .map((x) => ({ ...x, inside: r.inside(x.e, x.n) }))
+      });
+    });
   root.append(
-    head(
-      T("Yerel geoit", "Local geoid"),
-      T(
-        "GNSS elipsoit yüksekliği (h) verir, harita ortometrik yükseklik (H) ister. İkisinin bilindiği noktalardan kendi geoit yüzeyini kur; sonra her GNSS noktasında H = h − N.",
-        "GNSS gives the ellipsoidal height (h), a map needs the orthometric height (H). Build your own geoid surface from points where both are known; then H = h − N at every GNSS point."
-      )
-    ),
+    guide("geoid", {
+      redraw,
+      filled: p.ex,
+      clear: () => {
+        delete S.page.geoid;
+        redraw();
+      },
+      ex: [[T("Örnekle göster: Ayazağa, 11 nokta", "Show with an example: Ayazağa, 11 points"), ex]]
+    }),
     step(
       1,
       T("Hem h hem H bilinen noktalar", "Points with known h and H"),
@@ -486,140 +543,101 @@ export function geoid(root, redraw) {
         "Birkaçını “test” yap: yüzey onlardan habersiz kurulur ve onlarda sınanır.",
         "Mark a few as “test”: the surface is built without them and tested there."
       ),
-      [
-        grid({ cols: c, rows: p.rows, blank: () => ({ use: "ctrl" }) }),
-        h(
-          "div.bar",
-          btn(
-            T("Örnek: Ayazağa, 11 nokta", "Example: Ayazağa, 11 points"),
-            async () => {
-              const X = await examples();
-              p.rows = X.geoid.map(([name, e, n, hh, H, use]) => ({ name, e, n, h: hh, H, use }));
-              p.nw = X.geoidNew.map(([name, e, n, hh]) => ({ name, e, n, h: hh }));
-              p.name = "Ayazağa";
-              p.out = null;
-              redraw();
-            },
-            { sm: true }
-          )
-        )
-      ],
+      [grid({ cols: c, rows: p.rows, blank: () => ({ use: "ctrl" }) })],
       { done: p.rows.some((r) => Number.isFinite(r.H)) }
     ),
     step(
       2,
-      T("Yüzey nasıl kurulsun?", "How should the surface be built?"),
-      T(
-        "Emin değilsen polinomla başla: anlamsız terimler istatistik testle kendiliğinden atılır.",
-        "If unsure start with the polynomial: insignificant terms are dropped by a statistical test."
-      ),
-      [
-        options(
-          [
-            [
-              "poly",
-              T("Polinom", "Polynomial"),
-              T("Küçük alan için, yönetmelikteki yöntem.", "For small areas; the method of the regulation.")
-            ],
-            [
-              "mq",
-              T("Multikuadrik", "Multiquadric"),
-              T("Noktalardan aynen geçer.", "Passes exactly through the points.")
-            ],
-            [
-              "krig",
-              "Kriging",
-              T("Uzaklıkla azalan ilişkiye dayanır.", "Based on correlation that falls with distance.")
-            ],
-            ["idw", T("Ters uzaklık", "Inverse distance"), T("En basit yöntem.", "The simplest method.")]
-          ],
-          p.method,
-          (v) => {
-            p.method = v;
-            redraw();
-          }
-        ),
-        h("div", { style: "height:14px" }),
-        form(
-          p.method === "poly"
-            ? field({
-                label: T("En yüksek derece", "Highest degree"),
-                type: "select",
-                value: p.deg,
-                opts: [
-                  [1, T("1 (düzlem)", "1 (plane)")],
-                  [2, "2"],
-                  [3, "3"]
-                ],
-                on: (v) => (p.deg = +v)
-              })
-            : null,
-          field({ label: T("Bölgenin adı", "Name of the area"), value: p.name, on: (v) => (p.name = v) }),
-          field({
-            type: "check",
-            label: T("Dört yöntemi karşılaştır", "Compare the four methods"),
-            value: p.cmp,
-            on: (v) => (p.cmp = v)
-          })
-        )
-      ],
-      { done: true }
-    ),
-    step(
-      3,
       T("H'si aranan noktalar", "Points whose H you need"),
-      null,
+      T("GNSS ile ölçtüğün yeni noktalar: yeri ve h.", "New points measured with GNSS: position and h."),
       grid({ cols: [c[0], c[2], c[3], c[4]], rows: p.nw }),
       { done: p.nw.some((r) => Number.isFinite(r.e)) }
     ),
     step(
-      4,
+      3,
       T("Hesapla", "Compute"),
       null,
-      h(
-        "div.bar",
-        { style: "margin:0" },
-        btn(
-          T("Geoidi kur", "Build the geoid"),
-          calc(p, "out", redraw, () => {
-            const P = p.rows
-              .filter((r) => [r.e, r.n, r.h, r.H].every(Number.isFinite))
-              .map((r, i) => ({ ...r, name: r.name || String(i + 1), use: r.use || "ctrl" }));
-            need(
-              P.filter((r) => r.use === "ctrl").length >= 3,
-              "En az üç dayanak noktası gir.",
-              "Enter at least three control points."
-            );
-            const r = geoidModel(P, { method: p.method, degree: p.deg });
-            p.r = r;
-            return N.geoidReport(r, {
-              name: p.name,
-              compare: p.cmp ? compareMethods(P, { degree: p.deg }) : null,
-              points: p.nw
-                .filter((x) => Number.isFinite(x.e) && Number.isFinite(x.n))
-                .map((x) => ({ ...x, inside: r.inside(x.e, x.n) }))
-            });
-          }),
-          { go: true }
+      [
+        h(
+          "div.bar",
+          { style: "margin:0" },
+          btn(T("Geoidi kur", "Build the geoid"), go, { go: true }),
+          p.out
+            ? btn(T("Yüzeyi ızgara olarak indir (CSV)", "Download the surface as a grid (CSV)"), () => {
+                const g = geoidGrid(p.r, { clip: true }),
+                  L = ["e_m;n_m;N_m"];
+                for (let j = 0; j < g.ny; j++)
+                  for (let i = 0; i < g.nx; i++)
+                    if (Number.isFinite(g.z[j * g.nx + i]))
+                      L.push(
+                        [
+                          (g.e0 + i * g.step).toFixed(2),
+                          (g.n0 + j * g.step).toFixed(2),
+                          g.z[j * g.nx + i].toFixed(4)
+                        ].join(";")
+                      );
+                saveFile(`geoit_${p.name || "yuzey"}.csv`, L.join("\r\n"), "text/csv");
+              })
+            : null
         ),
-        p.out
-          ? btn(T("Yüzeyi ızgara olarak indir (CSV)", "Download the surface as a grid (CSV)"), () => {
-              const g = geoidGrid(p.r, { clip: true }),
-                L = ["e_m;n_m;N_m"];
-              for (let j = 0; j < g.ny; j++)
-                for (let i = 0; i < g.nx; i++)
-                  if (Number.isFinite(g.z[j * g.nx + i]))
-                    L.push(
-                      [
-                        (g.e0 + i * g.step).toFixed(2),
-                        (g.n0 + j * g.step).toFixed(2),
-                        g.z[j * g.nx + i].toFixed(4)
-                      ].join(";")
-                    );
-              saveFile(`geoit_${p.name || "yuzey"}.csv`, L.join("\r\n"), "text/csv");
+        more(
+          T("Ayarlar", "Settings"),
+          T(
+            { poly: `polinom, derece ${p.deg}`, mq: "multikuadrik", krig: "kriging", idw: "ters uzaklık" }[p.method],
+            { poly: `polynomial, degree ${p.deg}`, mq: "multiquadric", krig: "kriging", idw: "inverse distance" }[
+              p.method
+            ]
+          ),
+          options(
+            [
+              [
+                "poly",
+                T("Polinom", "Polynomial"),
+                T("Küçük alan için, yönetmelikteki yöntem.", "For small areas; the method of the regulation.")
+              ],
+              [
+                "mq",
+                T("Multikuadrik", "Multiquadric"),
+                T("Noktalardan aynen geçer.", "Passes exactly through the points.")
+              ],
+              [
+                "krig",
+                "Kriging",
+                T("Uzaklıkla azalan ilişkiye dayanır.", "Based on correlation that falls with distance.")
+              ],
+              ["idw", T("Ters uzaklık", "Inverse distance"), T("En basit yöntem.", "The simplest method.")]
+            ],
+            p.method,
+            (v) => {
+              p.method = v;
+              redraw();
+            }
+          ),
+          h("div", { style: "height:14px" }),
+          form(
+            p.method === "poly"
+              ? field({
+                  label: T("En yüksek derece", "Highest degree"),
+                  type: "select",
+                  value: p.deg,
+                  opts: [
+                    [1, T("1 (düzlem)", "1 (plane)")],
+                    [2, "2"],
+                    [3, "3"]
+                  ],
+                  on: (v) => (p.deg = +v)
+                })
+              : null,
+            field({ label: T("Bölgenin adı", "Name of the area"), value: p.name, on: (v) => (p.name = v) }),
+            field({
+              type: "check",
+              label: T("Dört yöntemi karşılaştır", "Compare the four methods"),
+              value: p.cmp,
+              on: (v) => (p.cmp = v)
             })
-          : null
-      ),
+          )
+        )
+      ],
       { done: !!p.out }
     )
   );

@@ -237,6 +237,7 @@ export async function bridge(emit) {
     },
     eph() {},
     station() {},
+    always: () => true,
     nmea() {},
     screen() {},
     files: () => JSON.stringify(files.map(({ name, size, time }) => ({ name, size, time }))),

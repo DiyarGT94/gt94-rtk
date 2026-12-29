@@ -7,6 +7,7 @@ import { dms, ecef2geo, enuMat, ecef2enu, tm3 } from "./geo.js";
 import { itrf, shift, plateVelocity, FRAMES } from "./datum.js";
 import { compareXyz } from "./compare.js";
 import { rainIndex } from "./tropo.js";
+import { pppPages, checkBlock } from "./ppp-pages.js";
 import { R2D } from "./const.js";
 export const FRAME = (f) => {
   const k = String(f || "").toUpperCase();
@@ -203,6 +204,32 @@ export function pppReport(r, o = {}) {
       )
     );
   for (const l of r.log) R.note("info", l);
+  const C = (o.compare || []).filter((c) => c.x && Math.hypot(...c.x.map((v, i) => v - r.x[i])) < 50);
+  if (C.length) {
+    R.compare = C.map((c) => ({ ...c, ...compareXyz(r.x, c.x) }));
+    R.h(M("Öteki hizmetlerle karşılaştırma", "Comparison with other services")).table(
+      [
+        M("Kaynak", "Source"),
+        { h: M("Doğu", "East"), u: "mm" },
+        { h: M("Kuzey", "North"), u: "mm" },
+        { h: M("Yukarı", "Up"), u: "mm" },
+        { h: M("Yatay", "Horizontal"), u: "mm" }
+      ],
+      R.compare.map((c) => [
+        M(...["tr", "en"].map((L) => `${tr(c.source, L)}${c.frame ? ", " + c.frame : ""}`)),
+        ...c.enu.map((v) => mm(v)),
+        mm(c.h)
+      ]),
+      {
+        caption: M("Geodazi eksi karşılaştırılan sonuç", "Geodazi minus the compared result"),
+        note: M(
+          "Aynı çerçeve ve epoktaki sonuçlar karşılaştırılır.",
+          "Results in the same frame and epoch are compared."
+        )
+      }
+    );
+  }
+  if (r.stats) checkBlock(R, r);
   if (o.turef !== false) R.turef = turefBlock(R, r.x, r.frame, r.tMean, o.vel);
   R.h(M("Bu nokta ağa nasıl bağlandı?", "How is this point tied to the network?"))
     .p(
@@ -280,97 +307,47 @@ export function pppReport(r, o = {}) {
           "Total delay of the troposphere at the zenith. Its wet part carries the water vapour; the “Troposphere and weather” section turns it into precipitable water."
         )
   );
-  const ok = r.resid.filter((q) => Number.isFinite(q[4]));
-  R.h(M("Artıklar ve uydular", "Residuals and satellites"))
-    .fig(
-      (t) =>
-        D.lineChart({
-          h: 230,
-          x: { label: t("Yükseklik açısı (°)", "Elevation (°)"), min: 0, max: 90 },
-          y: { label: t("Faz artığı (mm)", "Phase residual (mm)"), sym: true, unit: "mm" },
-          series: [{ name: "", c: "s1", dots: true, op: 0.35, r: 1.5, pts: ok.map((q) => [q[3] * R2D, q[4] * 1000]) }],
-          legendOn: false
-        }),
-      M(
-        `İyonosfersiz faz artıkları. Karesel ortalama ${(r.rms.L * 1000).toFixed(1)} mm. Alçak uydularda atmosfer ve yansıma nedeniyle büyür.`,
-        `Ionosphere-free phase residuals. Root mean square ${(r.rms.L * 1000).toFixed(1)} mm. They grow at low elevation because of the atmosphere and reflections.`
-      )
-    )
-    .table(
+  const settings = () =>
+    R.h(M("Hesap ayarları", "Processing settings")).kv([
+      [M("İşlenen epok / ölçü", "Epochs / observations"), `${r.counts.ep} / ${r.counts.obs}`],
+      [M("Epok aralığı", "Epoch interval"), `${Math.round(r.step)} s`],
+      [M("Yükseklik maskesi", "Elevation mask"), `${r.opt.mask}°`],
+      [M("Belirsizlik sayısı / faz sıçraması", "Ambiguities / cycle slips"), `${r.arcs.n} / ${r.arcs.slips}`],
       [
-        M("Uydu", "Satellite"),
-        { h: M("Epok", "Epochs") },
-        { h: M("Faz", "Phase"), u: "mm" },
-        { h: M("Kod", "Code"), u: "m" },
-        { h: M("Atılan", "Rejected") }
+        M("Troposfer", "Troposphere"),
+        r.opt.met
+          ? M(
+              "Kuru kısım: istasyonun basıncı. Islak kısım ve gradyanlar: çözülür",
+              "Dry part: station pressure. Wet part and gradients: estimated"
+            )
+          : M(
+              "Kuru kısım: GPT2 iklim modeli. Islak kısım ve gradyanlar: çözülür",
+              "Dry part: GPT2 climate model. Wet part and gradients: estimated"
+            )
       ],
-      r.sats.map((q) => [q.sat, q.n, mm(q.l), num(q.p, 2), q.rej || 0]),
-      {
-        caption: M("Uydu başına artıkların karesel ortalaması", "Root mean square of the residuals per satellite"),
-        sheet: M("Uydular", "Satellites")
-      }
-    );
-  R.h(M("Hesap ayarları", "Processing settings")).kv([
-    [M("İşlenen epok / ölçü", "Epochs / observations"), `${r.counts.ep} / ${r.counts.obs}`],
-    [M("Epok aralığı", "Epoch interval"), `${Math.round(r.step)} s`],
-    [M("Yükseklik maskesi", "Elevation mask"), `${r.opt.mask}°`],
-    [M("Belirsizlik sayısı / faz sıçraması", "Ambiguities / cycle slips"), `${r.arcs.n} / ${r.arcs.slips}`],
-    [
-      M("Troposfer", "Troposphere"),
-      r.opt.met
-        ? M(
-            "Kuru kısım: istasyonun basıncı. Islak kısım ve gradyanlar: çözülür",
-            "Dry part: station pressure. Wet part and gradients: estimated"
-          )
-        : M(
-            "Kuru kısım: GPT2 iklim modeli. Islak kısım ve gradyanlar: çözülür",
-            "Dry part: GPT2 climate model. Wet part and gradients: estimated"
-          )
-    ],
-    [M("Dünya gelgiti", "Solid Earth tide"), r.opt.tides ? M("Uygulandı", "Applied") : M("Kapalı", "Off")],
-    [
-      M("Kutup gelgiti", "Pole tide"),
-      r.opt.erp ? M("Uygulandı", "Applied") : M("ERP dosyası yok; etkisi birkaç mm", "No ERP file; effect of a few mm")
-    ],
-    [
-      M("Okyanus yüklemesi", "Ocean loading"),
-      r.opt.blq
-        ? M("Uygulandı", "Applied")
-        : M("BLQ dosyası yok; İstanbul'da birkaç mm", "No BLQ file; a few mm in Istanbul")
-    ],
-    [
-      M("Anten faz merkezi", "Antenna phase centre"),
-      r.antenna
-        ? r.antenna.replace(/\s+/g, " ") + " (IGS20)"
-        : M("Alıcı anteni için kalibrasyon yok", "No calibration for the receiver antenna")
-    ],
-    [M("Birim ağırlık karesel ortalaması", "Unit-weight rms"), num(r.m0, 2)]
-  ]);
-  const C = (o.compare || []).filter((c) => c.x && Math.hypot(...c.x.map((v, i) => v - r.x[i])) < 50);
-  if (C.length) {
-    R.compare = C.map((c) => ({ ...c, ...compareXyz(r.x, c.x) }));
-    R.h(M("Öteki hizmetlerle karşılaştırma", "Comparison with other services")).table(
+      [M("Dünya gelgiti", "Solid Earth tide"), r.opt.tides ? M("Uygulandı", "Applied") : M("Kapalı", "Off")],
       [
-        M("Kaynak", "Source"),
-        { h: M("Doğu", "East"), u: "mm" },
-        { h: M("Kuzey", "North"), u: "mm" },
-        { h: M("Yukarı", "Up"), u: "mm" },
-        { h: M("Yatay", "Horizontal"), u: "mm" }
+        M("Kutup gelgiti", "Pole tide"),
+        r.opt.erp
+          ? M("Uygulandı", "Applied")
+          : M("ERP dosyası yok; etkisi birkaç mm", "No ERP file; effect of a few mm")
       ],
-      R.compare.map((c) => [
-        M(...["tr", "en"].map((L) => `${tr(c.source, L)}${c.frame ? ", " + c.frame : ""}`)),
-        ...c.enu.map((v) => mm(v)),
-        mm(c.h)
-      ]),
-      {
-        caption: M("Geodazi eksi karşılaştırılan sonuç", "Geodazi minus the compared result"),
-        note: M(
-          "Aynı çerçeve ve epoktaki sonuçlar karşılaştırılır.",
-          "Results in the same frame and epoch are compared."
-        )
-      }
-    );
-  }
+      [
+        M("Okyanus yüklemesi", "Ocean loading"),
+        r.opt.blq
+          ? M("Uygulandı", "Applied")
+          : M("BLQ dosyası yok; İstanbul'da birkaç mm", "No BLQ file; a few mm in Istanbul")
+      ],
+      [
+        M("Anten faz merkezi", "Antenna phase centre"),
+        r.antenna
+          ? r.antenna.replace(/\s+/g, " ") + " (IGS20)"
+          : M("Alıcı anteni için kalibrasyon yok", "No calibration for the receiver antenna")
+      ],
+      [M("Birim ağırlık karesel ortalaması", "Unit-weight rms"), num(r.m0, 2)]
+    ]);
+  if (r.stats && o.pages !== false) pppPages(R, r, o, settings);
+  else settings();
   return R;
 }
 export function relReport(r, o = {}) {
@@ -488,8 +465,8 @@ export function relReport(r, o = {}) {
     R.note(
       "warn",
       M(
-        "Sabit noktanın gerçek koordinatını gir ya da önce “Statik nokta” ile bul.",
-        "Enter the true coordinate of the base, or find it first with “Static point”."
+        "Sabit noktanın gerçek koordinatını gir ya da önce o noktayı tek başına hesapla (Projem, “Bir noktanın koordinatı”).",
+        "Enter the true coordinate of the base, or compute that point on its own first (My project, “The coordinate of one point”)."
       )
     );
   const S = r.series,
@@ -753,8 +730,8 @@ export function epochReport(r, o = {}) {
     ])
     .p(
       M(
-        "Bu hesap yalnız kod ölçüsü kullanır; doğruluğu metre düzeyindedir. Amacı dengelemenin her adımını göstermektir. Santimetre için “Statik nokta” bölümünü kullan.",
-        "This computation uses code ranges only; it is good to metres. Its purpose is to show every step of the adjustment. For centimetres use “Static point”."
+        "Bu hesap yalnız kod ölçüsü kullanır; doğruluğu metre düzeyindedir. Amacı dengelemenin her adımını göstermektir. Santimetre için Projem’de “Bir noktanın koordinatı” bölümünü kullan.",
+        "This computation uses code ranges only; it is good to metres. Its purpose is to show every step of the adjustment. For centimetres use “The coordinate of one point” in My project."
       )
     );
   R.h(M("1. Uydu konumları ve düzeltmeler", "1. Satellite positions and corrections"))

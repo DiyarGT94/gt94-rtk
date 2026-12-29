@@ -1,4 +1,4 @@
-// Satellite pages: files and products, static point, baseline / RTK, epoch adjustment.
+// Pieces shared by the satellite computations (products of a day, time window, antenna, chosen epochs) and the page of the file tools.
 import {
   h,
   T,
@@ -6,7 +6,6 @@ import {
   S,
   st,
   head,
-  step,
   panel,
   btn,
   link,
@@ -19,9 +18,6 @@ import {
   job,
   reportView,
   addPoint,
-  addVector,
-  coordForm,
-  coordXyz,
   note,
   errNote,
   toast,
@@ -35,7 +31,7 @@ import {
   emit
 } from "../core.js";
 import { M } from "../../core/msg.js";
-import { pppReport, relReport, qualityReport, epochReport, seriesReport } from "../../core/reports-gnss.js";
+import { qualityReport } from "../../core/reports-gnss.js";
 import { sideReport } from "../../core/sides.js";
 import { productPlan, login, STATIONS } from "../../core/products.js";
 import { cal2gps, gps2cal, unixToGps, fmtGps } from "../../core/time.js";
@@ -46,8 +42,8 @@ const SG = [
     ["C", "BeiDou"],
     ["J", "QZSS"]
   ],
-  obsList = () => byKind("obs").map((f) => [f.id, `${f.marker || f.name} (${fmtGps(f.t0).slice(0, 16)})`]),
   mb = (n) => (n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.round(n / 1e3) + " kB");
+export const obsList = () => byKind("obs").map((f) => [f.id, `${f.marker || f.name} (${fmtGps(f.t0).slice(0, 16)})`]);
 // ---- which product files the day needs, and a way to get them
 export function productBox(t, o = {}) {
   const p = productPlan(t, o),
@@ -136,19 +132,19 @@ export function productBox(t, o = {}) {
         "p.mut",
         { style: "font-size:14.5px;margin-top:10px" },
         T(
-          "Tarayıcı bu sunuculardan kendisi çekemez: dosyaya tıkla, inince buraya bırak. Mac yardımcısı açıkken bu adım tek düğmedir.",
-          "A browser cannot fetch from these servers by itself: click the file and drop it here when it has arrived. With the Mac helper running this is a single button."
+          "Tarayıcı bu sunuculardan kendisi çekemez: dosyaya tıkla, inince buraya bırak.",
+          "A browser cannot fetch from these servers by itself: click the file and drop it here when it has arrived."
         )
       )
     );
   return box;
 }
-const warnMissing = (f) => {
+export const warnMissing = (f) => {
   const has = (k) => byKind(k).some((q) => q.t0 <= f.t1 && (q.t1 ?? q.t0) >= f.t0);
   return !has("sp3");
 };
 // ---- time window shared by the pages
-function windowForm(w, f, redraw, o = {}) {
+export function windowForm(w, f, redraw, o = {}) {
   const all = w.mode !== "part";
   return h(
     "div",
@@ -235,7 +231,7 @@ function windowForm(w, f, redraw, o = {}) {
     )
   );
 }
-const windowArgs = (w, f) => {
+export const windowArgs = (w, f) => {
   const a = {
     step: w.step || 0,
     mask: Number.isFinite(w.mask) ? w.mask : undefined,
@@ -254,7 +250,7 @@ const windowArgs = (w, f) => {
   return a;
 };
 // ---- antenna and marker
-function antennaForm(f, a, redraw) {
+export function antennaForm(f, a, redraw) {
   a.name ??= f.marker || "";
   a.ant ??= f.ant || "";
   a.h ??= f.dHEN?.[0] ?? 0;
@@ -323,844 +319,130 @@ function antennaForm(f, a, redraw) {
     dl
   );
 }
-const applyAntenna = async (f, a) => {
+export const applyAntenna = async (f, a) => {
   let v = a.h;
   if (a.how === "slant") v = Math.sqrt(a.h ** 2 - (a.rad ?? 0.17) ** 2) - (a.off ?? 0.04);
   if (!Number.isFinite(v)) throw { msg: M("Anten yüksekliğini gir.", "Enter the antenna height.") };
   await run("station", { id: f.id, ant: a.ant, marker: a.name, dHEN: [v, f.dHEN?.[1] || 0, f.dHEN?.[2] || 0] });
 };
-const near = (L, x) => L.filter((q) => q.x && Math.hypot(...q.x.map((v, i) => v - x[i])) < 3000);
-const SPEEDS = () => [
+export const near = (L, x) => L.filter((q) => q.x && Math.hypot(...q.x.map((v, i) => v - x[i])) < 3000);
+export const SPEEDS = () => [
   ["EURA", T("Avrasya: Kuzey Anadolu Fayı'nın kuzeyi", "Eurasian: north of the North Anatolian Fault")],
   ["ANAT", T("Anadolu: fayın güneyi", "Anatolian: south of the fault")],
   ["own", T("Hızı biliyorum (istasyonun yayımlanmış hızı)", "I know the velocity (published for a station)")]
 ];
-export function ppp(root, redraw) {
-  const p = st("ppp", () => ({ w: {}, a: {}, vel: { plate: "EURA" }, C: {} })),
-    L = byKind("obs");
-  let f = L.find((q) => q.id === +p.obs) || L[0];
-  if (f && p.obs !== f.id) {
-    p.obs = f.id;
-    p.a = {};
-    p.w = {};
-    p.out = null;
-  }
-  root.append(
-    head(
-      T("Statik nokta (PPP)", "Static point (PPP)"),
-      T(
-        "Tek alıcının saatlerce topladığı veriden, hiçbir yer istasyonuna bağlanmadan milimetre–santimetre doğrulukta koordinat. CSRS-PPP'nin yaptığı işin aynısı, senin bilgisayarında.",
-        "A coordinate good to millimetres or centimetres from hours of data of a single receiver, without any ground station. The job CSRS-PPP does, on your own computer."
-      )
-    )
-  );
-  root.append(
-    step(
-      1,
-      T("Hangi dosyaları kullanalım?", "Which files shall we use?"),
-      T(
-        "Gereken: gözlem dosyan ve o günün hassas yörüngesi (SP3). Saat dosyası (CLK) ve hava ölçüleri (MET) sonucu iyileştirir.",
-        "Needed: your observation file and the precise orbits (SP3) of that day. Clocks (CLK) and weather (MET) improve the result."
-      ),
-      [
-        fileBox(),
-        f && warnMissing(f)
-          ? h(
-              "div",
-              { style: "margin-top:16px" },
-              h("h3", T("Bu gün için gereken ürünler", "Products needed for this day")),
-              productBox(f.t0, { kinds: ["sp3", "clk", "erp", "nav"] })
-            )
-          : null
-      ],
-      { done: !!f && !warnMissing(f) }
-    )
-  );
-  if (!f) return;
-  const go = h("div"),
-    out = h("div"),
-    ready = !warnMissing(f);
-  if (f.isPhone)
-    root.append(
-      note(
-        "warn",
-        M(
-          "Bu dosya telefondan geliyor. Telefon anteniyle PPP metre–desimetre verir; santimetre bekleme. En iyi sonuç için saatlerce ölç ve “Baz ve kinematik” bölümünde yakındaki bir istasyona bağla.",
-          "This file comes from a phone. With a phone antenna PPP gives metres to decimetres, not centimetres. For the best result log for hours and tie it to a nearby station under “Baseline and RTK”."
-        )
-      )
-    );
-  root.append(
-    step(
-      2,
-      T("Alıcı nasıl kurulmuştu?", "How was the receiver set up?"),
-      T(
-        "Koordinat yerdeki işarete indirilir; anten yüksekliği yanlışsa yükseklik aynen o kadar yanlış çıkar.",
-        "The coordinate is reduced to the mark on the ground; an error in the antenna height goes straight into the height."
-      ),
-      [
-        L.length > 1
-          ? form(
-              field({
-                label: T("Gözlem dosyası", "Observation file"),
-                type: "select",
-                value: f.id,
-                opts: obsList(),
-                on: (v) => {
-                  p.obs = +v;
-                  p.a = {};
-                  p.w = {};
-                  p.out = null;
-                  redraw();
-                }
-              })
-            )
-          : null,
-        antennaForm(f, p.a, redraw)
-      ],
-      { done: true }
-    ),
-    step(
-      3,
-      T("Hangi saatleri işleyelim?", "Which hours shall we process?"),
-      T(
-        "Uzun ölçü yüksekliği iyileştirir. Dosyada kesinti varsa o saatleri dışarıda bırakmak sonucu düzeltir.",
-        "A longer session improves the height. If the file has interruptions, leaving those hours out helps."
-      ),
-      [
-        windowForm(p.w, f, redraw),
-        h(
-          "div.bar",
-          btn(
-            T("Önce ölçü kalitesine bak", "Look at the data quality first"),
-            async () => {
-              try {
-                const { r } = await job(go, M("Kalite inceleniyor", "Checking the quality"), (cb) =>
-                  run("quality", { id: f.id }, cb)
-                );
-                p.q = qualityReport(r, f);
-                redraw();
-              } catch {
-                /* shown in place */
-              }
-            },
-            { sm: true }
+// the choices of the course computation: which epochs, which model
+export const epochForm = (p, redraw) =>
+  form(
+    field({
+      label: T("Çözüm düzeni", "Layout of the solution"),
+      type: "select",
+      value: p.lay || "one",
+      opts: [
+        ["one", T("Seçtiğim epoklar birlikte", "The chosen epochs together")],
+        [
+          "ten",
+          T(
+            "Dönem ödevi: 4 epok ayrı ve birlikte, C1C ve C2W (10 çözüm)",
+            "Term project: 4 epochs apart and together, C1C and C2W (10 solutions)"
           )
-        ),
-        p.q ? h("details", { open: true }, h("summary", T("Ölçü kalitesi", "Data quality")), reportView(p.q)) : null
+        ]
       ],
-      { done: true }
-    ),
-    step(
-      4,
-      T("Nokta hangi levhada?", "Which plate is the point on?"),
-      T(
-        "Türkiye yılda 2–3 santimetre kayar. Harita koordinatı (TUREF) 2005 yılına taşınırken noktanın hızı gerekir.",
-        "Türkiye moves by 2–3 centimetres a year. To carry the coordinate back to 2005 for the map datum (TUREF) the velocity of the point is needed."
-      ),
-      [
-        options(SPEEDS(), p.vel.plate, (v) => {
-          p.vel.plate = v;
-          redraw();
-        }),
-        p.vel.plate === "own"
-          ? h(
-              "div",
-              { style: "margin-top:12px" },
-              form(
-                ["vX", "vY", "vZ"].map((k, i) =>
-                  field({
-                    label: k,
-                    type: "num",
-                    unit: T("mm/yıl", "mm/yr"),
-                    value: p.vel.v?.[i] ?? "",
-                    on: (v) => {
-                      p.vel.v ||= [];
-                      p.vel.v[i] = v;
-                    }
-                  })
-                )
-              ),
-              h(
-                "div.bar",
-                btn(
-                  "ISTA (İTÜ)",
-                  () => {
-                    p.vel.v = [-17.58, 14.99, 10.35];
-                    p.vel.src = M("ISTA istasyonunun ITRF2020 hızı (IGS)", "ITRF2020 velocity of station ISTA (IGS)");
-                    redraw();
-                  },
-                  { sm: true }
-                )
-              )
-            )
-          : null
-      ],
-      { done: true }
-    )
-  );
-  const compute = async () => {
-    try {
-      const a = windowArgs(p.w, f);
-      await applyAntenna(f, p.a);
-      const { r, s } = await job(go, M("Hesaplanıyor", "Computing"), (cb) => run("ppp", { obs: f.id, ...a }, cb));
-      const own = p.vel.plate === "own" && p.vel.v && p.vel.v.every(Number.isFinite),
-        it = await run("itrf", { id: p.a.name || f.marker, x: r.x, t: r.tMean }),
-        cmp = near(
-          byKind("result").flatMap((q) => q.data),
-          r.x
-        ).concat(
-          it
-            ? [
-                {
-                  source: M(
-                    `ITRF listesi (${it.frame}), hızla ${it.year.toFixed(2)}`,
-                    `ITRF listing (${it.frame}), moved to ${it.year.toFixed(2)}`
-                  ),
-                  x: it.x
-                }
-              ]
-            : [],
-          coordXyz(p.C) ? [{ source: p.C.src || T("Elle girilen", "Entered"), x: coordXyz(p.C) }] : []
-        );
-      const R = pppReport(r, {
-        name: p.a.name,
-        compare: cmp,
-        vel: own
-          ? { v: p.vel.v.map((q) => q / 1000), src: p.vel.src || M("Sen girdin", "Entered by you") }
-          : { plate: p.vel.plate }
-      });
-      S.jump = true;
-      p.out = { R, r, s };
-      const e = R.turef;
-      addPoint({
-        name: p.a.name || r.marker || "P1",
-        x: Array.from(e.x),
-        frame: "TUREF",
-        src: M("PPP, TUREF 2005.0", "PPP, TUREF 2005.0"),
-        itrf: r.x,
-        t: r.tMean,
-        s: r.Qenu.filter((_, i) => i % 4 === 0).map(Math.sqrt)
-      });
-      redraw();
-    } catch (e) {
-      if (!go.childNodes.length) go.append(errNote(e));
-    }
-  };
-  root.append(
-    step(
-      5,
-      T("Hesapla", "Compute"),
-      T(
-        "24 saatlik bir dosya birkaç saniye ile bir dakika arasında sürer. Dosyaların bilgisayarından çıkmaz.",
-        "A 24-hour file takes from a few seconds to a minute. Your files never leave your computer."
-      ),
-      [
-        h(
-          "details",
-          h(
-            "summary",
-            T(
-              "CSRS ya da AUSPOS sonucunla karşılaştır (isteğe bağlı)",
-              "Compare with your CSRS or AUSPOS result (optional)"
-            )
-          ),
-          h(
-            "p.txt",
-            T(
-              "CSRS'nin .sum ya da .snx dosyasını yukarıya bırakırsan kendiliğinden karşılaştırılır. AUSPOS PDF'indeki koordinatı buraya yazabilirsin; ITRF2020 ve ölçü günü epoğunda olmalı.",
-              "Drop the .sum or .snx file of CSRS above and it is compared automatically. A coordinate from an AUSPOS PDF can be typed here; it must be ITRF2020 at the epoch of the measurement."
-            )
-          ),
-          coordForm(p.C, (r) => r && redraw())
-        ),
-        h("div.bar", btn(T("Koordinatı hesapla", "Compute the coordinate"), compute, { go: true, off: !ready })),
-        go
-      ],
-      { wait: !ready, done: !!p.out }
-    )
-  );
-  if (p.out)
-    root.append(
-      h(
-        "p.mut",
-        { style: "margin:4px 6px 12px" },
-        T(
-          `Hesap ${p.out.s.toFixed(1)} saniye sürdü. Nokta, TUREF koordinatıyla nokta listene eklendi; ağda ve baz çözümünde seçebilirsin.`,
-          `The computation took ${p.out.s.toFixed(1)} seconds. The point was added to your list with its TUREF coordinate; you can choose it in the network and for baselines.`
-        )
-      ),
-      reportView(p.out.R),
-      p.out.r.pwv
-        ? h(
-            "div.bar",
-            link(
-              T("Aynı ölçüden su buharı ve yağış göstergesi", "Water vapour and rain indicator from the same data"),
-              "#vapour",
-              { btn: true }
-            )
-          )
-        : null
-    );
-}
-export function rel(root, redraw) {
-  const p = st("rel", () => ({ mode: "static", w: {}, C: {}, src: "coord" })),
-    L = byKind("obs");
-  root.append(
-    head(
-      T("Baz ve kinematik (RTK)", "Baseline and RTK"),
-      T(
-        "Aynı anda ölçen iki alıcı. Farklar alınınca uydu ve alıcı saat hataları düşer, faz belirsizliği tamsayı olarak çözülür.",
-        "Two receivers measuring at the same time. In the differences the satellite and receiver clock errors cancel and the phase ambiguities are solved as integers."
-      )
-    )
-  );
-  const long = [...L].sort((a, b) => b.t1 - b.t0 - (a.t1 - a.t0));
-  let B = L.find((q) => q.id === +p.base) || long[0],
-    R = L.find((q) => q.id === +p.rover) || L.find((q) => q !== B);
-  p.base = B?.id;
-  p.rover = R?.id;
-  root.append(
-    step(
-      1,
-      T("Hangi dosyaları kullanalım?", "Which files shall we use?"),
-      T(
-        "İki alıcının aynı saatlerdeki gözlemi ve uydu yörüngesi (yayın yörüngesi BRDC yeter; uzun bazda SP3 daha iyidir).",
-        "Observations of both receivers for the same hours, and satellite orbits (broadcast BRDC is enough; SP3 is better for long baselines)."
-      ),
-      [
-        fileBox(),
-        B && !R
-          ? note(
-              "info",
-              M(
-                "İkinci alıcının dosyası eksik. Yakındaki sürekli bir istasyonun aynı günkü dosyası da baz olabilir.",
-                "The file of the second receiver is missing. The same day of a nearby permanent station can serve as the base."
-              )
-            )
-          : null,
-        B
-          ? h(
-              "details",
-              { open: !R || !(byKind("sp3").length || byKind("nav").length) },
-              h("summary", T("Sürekli istasyon ve yörünge dosyaları", "Permanent station and orbit files")),
-              form(
-                field({
-                  label: T("İstasyon", "Station"),
-                  type: "select",
-                  value: p.sta || "ISTA00TUR",
-                  opts: STATIONS.map((s) => [s.id, `${s.id.slice(0, 4)}: ${s.name}`]),
-                  on: (v) => {
-                    p.sta = v;
-                    redraw();
-                  }
-                })
-              ),
-              productBox(B.t0, { station: p.sta || "ISTA00TUR", kinds: ["obs", "nav", "sp3", "clk"] })
-            )
-          : null
-      ],
-      { done: !!R }
-    )
-  );
-  if (!R) return;
-  const ov = Math.min(B.t1, R.t1) - Math.max(B.t0, R.t0);
-  root.append(
-    step(
-      2,
-      T("Hangisi sabit istasyon?", "Which one is the base?"),
-      null,
-      [
-        form(
-          field({
-            label: T("Sabit istasyon", "Base"),
-            type: "select",
-            value: B.id,
-            opts: obsList(),
-            on: (v) => {
-              p.base = +v;
-              if (+v === R.id) p.rover = B.id;
-              p.out = null;
-              redraw();
-            }
-          }),
-          field({
-            label: T("Yeni nokta ya da gezici", "New point or rover"),
-            type: "select",
-            value: R.id,
-            opts: obsList(),
-            on: (v) => {
-              p.rover = +v;
-              if (+v === B.id) p.base = R.id;
-              p.out = null;
-              redraw();
-            }
-          })
-        ),
-        ov < 60
-          ? note("bad", M("Bu iki dosyanın ortak zamanı yok.", "These two files have no time in common."))
-          : h(
-              "p.txt",
-              { style: "margin-top:12px" },
-              T(`Ortak ölçü süresi ${(ov / 3600).toFixed(2)} saat.`, `Common time ${(ov / 3600).toFixed(2)} hours.`)
-            )
-      ],
-      { done: ov >= 60 }
-    )
-  );
-  const P = S.points.map((q, i) => [String(i), `${q.name} (${q.frame || ""}, ${T(q.src)})`]);
-  root.append(
-    step(
-      3,
-      T("Sabit istasyonun koordinatı ne?", "What is the coordinate of the base?"),
-      T(
-        "Yeni nokta bu koordinata eklenerek bulunur; datum da buradan gelir.",
-        "The new point is found by adding the vector to this coordinate; the datum comes from it too."
-      ),
-      [
-        options(
-          [
-            [
-              "coord",
-              T("Koordinatı biliyorum", "I know the coordinate"),
-              T("TUTGA, TUSAGA-Aktif ya da önceki çözümünden.", "From TUTGA, TUSAGA-Aktif or an earlier solution.")
-            ],
-            ...(P.length
-              ? [
-                  [
-                    "list",
-                    T("Daha önce bulduğum nokta", "A point I found before"),
-                    T("“Statik nokta” sonucun.", "Your “Static point” result.")
-                  ]
-                ]
-              : []),
-            [
-              "none",
-              T("Bilmiyorum", "I do not know"),
-              T(
-                "Vektör doğru çıkar, mutlak konum birkaç metre kayabilir.",
-                "The vector will be right, the absolute position may be off by metres."
-              )
-            ]
-          ],
-          p.src,
-          (v) => {
-            p.src = v;
-            redraw();
-          }
-        ),
-        h("div", { style: "height:14px" }),
-        p.src === "coord"
-          ? [
-              coordForm(p.C, (r) => r && redraw()),
-              h(
-                "div.bar",
-                byKind("ssc").length
-                  ? btn(
-                      T("ITRF listesinden al", "Take from the ITRF listing"),
-                      async () => {
-                        const q = await run("itrf", { id: B.marker, x: B.pos, t: (B.t0 + B.t1) / 2 });
-                        if (!q)
-                          return toast({
-                            tr: "Bu istasyon yüklü ITRF listesinde yok.",
-                            en: "This station is not in the loaded ITRF listing."
-                          });
-                        p.C = { kind: "xyz", x: q.x[0], y: q.x[1], z: q.x[2] };
-                        p.fr = "ITRF2020";
-                        redraw();
-                      },
-                      { sm: true }
-                    )
-                  : null,
-                btn(
-                  T("ISTA'nın TUREF koordinatı", "TUREF coordinate of ISTA"),
-                  () => {
-                    p.C = { kind: "xyz", x: 4208830.3219, y: 2334850.3126, z: 4171267.2233 };
-                    p.fr = "TUREF";
-                    redraw();
-                  },
-                  { sm: true }
-                )
-              ),
-              h("div", { style: "height:12px" }),
-              form(
-                field({
-                  label: T("Bu koordinatın datumu", "Datum of this coordinate"),
-                  type: "select",
-                  value: p.fr || "TUREF",
-                  opts: [
-                    ["TUREF", T("TUREF (ITRF96, 2005.0)", "TUREF (ITRF96, 2005.0)")],
-                    ["ITRF2020", T("ITRF2020, ölçü günü (PPP sonucu)", "ITRF2020, day of observation (PPP result)")],
-                    [" ", T("Bilmiyorum", "I do not know")]
-                  ],
-                  on: (v) => (p.fr = v),
-                  help: T("Yeni nokta da aynı datumda çıkar.", "The new point comes out in the same datum.")
-                })
-              )
-            ]
-          : p.src === "list"
-            ? form(
-                field({
-                  label: T("Nokta", "Point"),
-                  type: "select",
-                  value: p.pt || "0",
-                  opts: P,
-                  on: (v) => (p.pt = v)
-                })
-              )
-            : null
-      ],
-      { done: p.src !== "coord" || !!coordXyz(p.C) }
-    ),
-    step(
-      4,
-      T("Yeni nokta duruyor muydu, hareketli miydi?", "Was the new point still or moving?"),
-      null,
-      [
-        options(
-          [
-            [
-              "static",
-              T("Duruyordu (statik)", "Still (static)"),
-              T("Tek bir nokta için bütün epoklar birlikte çözülür.", "All epochs are solved together for one point.")
-            ],
-            [
-              "kinematic",
-              T("Hareketliydi (RTK, traktör)", "Moving (RTK, tractor)"),
-              T(
-                "Her epok için ayrı konum; iz ve çözüm türü çizilir.",
-                "A position for every epoch; track and solution type are drawn."
-              )
-            ]
-          ],
-          p.mode,
-          (v) => {
-            p.mode = v;
-            redraw();
-          }
-        ),
-        h("div", { style: "height:16px" }),
-        windowForm(p.w, R, redraw, { maskDef: R.isPhone || B.isPhone ? 12 : 10 }),
-        form(
-          field({
-            label: T("Belirsizlik çözümü", "Ambiguity resolution"),
-            type: "select",
-            value: p.ar || "",
-            opts: [
-              ["", T("Kendin karar ver", "Decide automatically")],
-              ["fix", T("Tamsayıya sabitle (LAMBDA)", "Fix to integers (LAMBDA)")],
-              ["off", T("Sabitleme, yüzer çözüm", "Do not fix, float solution")]
-            ],
-            on: (v) => (p.ar = v),
-            help: T("Telefon verisinde kendiliğinden kapalıdır.", "Switched off automatically for phone data.")
-          })
-        )
-      ],
-      { done: true }
-    )
-  );
-  const go = h("div"),
-    compute = async () => {
-      try {
-        const a = windowArgs(p.w, R),
-          bx = p.src === "coord" ? coordXyz(p.C) : p.src === "list" ? S.points[+(p.pt || 0)]?.x : null;
-        if (p.src === "coord" && !bx)
-          throw {
-            msg: M(
-              "Sabit istasyonun koordinatını gir ya da “Bilmiyorum” seç.",
-              "Enter the coordinate of the base, or choose “I do not know”."
-            )
-          };
-        const { r, s } = await job(go, M("Çift farklar çözülüyor", "Solving double differences"), (cb) =>
-          run(
-            "rel",
-            {
-              rover: R.id,
-              base: B.id,
-              baseX: bx,
-              mode: p.mode,
-              ...a,
-              ...(p.ar ? { ar: p.ar === "off" ? "off" : "continuous" } : {})
-            },
-            cb
-          )
-        );
-        S.jump = true;
-        p.out = { R: relReport(r), r, s };
-        if (r.mode === "static") {
-          addPoint({
-            name: r.rover,
-            x: Array.from(r.x),
-            frame: p.src === "list" ? S.points[+(p.pt || 0)]?.frame : p.src === "coord" ? (p.fr || "TUREF").trim() : "",
-            src: M(`Baz: ${r.base}`, `Baseline: ${r.base}`),
-            s: [0, 4, 8].map((i) => Math.sqrt(r.Qenu[i]))
-          });
-          if (r.Q)
-            addVector({
-              id: `${r.base}-${r.rover}-${fmtGps(r.t0).slice(2, 16)}`,
-              from: r.base,
-              to: r.rover,
-              dx: r.d[0],
-              dy: r.d[1],
-              dz: r.d[2],
-              cov: [r.Q[0], r.Q[1], r.Q[4], r.Q[2], r.Q[5], r.Q[8]]
-            });
+      on: (v) => {
+        p.lay = v;
+        if (v === "ten") {
+          p.start = "00:00:00";
+          p.n = 4;
+          p.gap = 360;
         }
         redraw();
-      } catch (e) {
-        if (!go.childNodes.length) go.append(errNote(e));
       }
-    };
-  root.append(
-    step(
-      5,
-      T("Hesapla", "Compute"),
-      null,
-      [
-        h(
-          "div.bar",
-          { style: "margin-top:0" },
-          btn(T("Bazı çöz", "Solve the baseline"), compute, { go: true, off: ov < 60 })
-        ),
-        go
+    }),
+    field({
+      label: T("Uydu konumu", "Satellite position"),
+      type: "select",
+      value: p.simple ? "s" : "t",
+      opts: [
+        ["t", T("Sinyalin çıktığı anda (doğrusu)", "At transmission (correct)")],
+        ["s", T("SP3'ün epok satırı (basit ders yolu)", "SP3 line of the epoch (simplified)")]
       ],
-      { done: !!p.out }
-    )
-  );
-  if (p.out)
-    root.append(
-      h(
-        "p.mut",
-        { style: "margin:4px 6px 12px" },
-        T(`Hesap ${p.out.s.toFixed(1)} saniye sürdü.`, `The computation took ${p.out.s.toFixed(1)} seconds.`),
-        p.out.r.mode === "static"
-          ? T(
-              " Vektör, kovaryansıyla birlikte “GNSS ağı” bölümüne eklendi.",
-              " The vector was added to “GNSS network” with its covariance."
-            )
-          : ""
-      ),
-      reportView(p.out.R),
-      p.out.r.mode === "kinematic"
-        ? h(
-            "div.bar",
-            btn(T("İzi CSV olarak indir", "Download the track as CSV"), () =>
-              saveFile(
-                `${p.out.r.rover}_RTK.csv`,
-                "\ufeffgps_time;e_m;n_m;h_m;q\r\n" +
-                  p.out.r.track
-                    .map((q) => [fmtGps(q[0], 2), q[1].toFixed(4), q[2].toFixed(4), q[3].toFixed(4), q[4]].join(";"))
-                    .join("\r\n"),
-                "text/csv"
-              )
-            )
-          )
-        : null
-    );
-}
-export function epoch(root, redraw) {
-  const p = st("epoch", () => ({
-      n: 4,
-      gap: 15,
-      start: "12:00:00",
-      trop: "saas",
-      mode: "if",
-      sys: "G",
-      orbit: "auto"
-    })),
-    L = byKind("obs"),
-    f = L.find((q) => q.id === +p.obs) || L[0];
-  root.append(
-    head(
-      T("Epok dengelemesi (matrisli)", "Epoch adjustment (matrices)"),
-      T(
-        "GNSS dersindeki hesap: birkaç epoktaki kod ölçüsünden konum ve alıcı saati, bütün matrisleriyle. Kendi elle yaptığın çizelgeyi bununla denetleyebilirsin.",
-        "The computation of the GNSS course: position and receiver clock from the code ranges of a few epochs, with all matrices. Use it to check your own hand-made sheet."
+      on: (v) => (p.simple = v === "s"),
+      help: T(
+        "Basit yol onlarca metre sapar; nedenini rapor gösterir.",
+        "The simplified way is tens of metres off; the report shows why."
       )
-    ),
-    step(1, T("Hangi dosya?", "Which file?"), null, fileBox(), { done: !!f })
-  );
-  if (!f) return;
-  const go = h("div");
-  root.append(
-    step(
-      2,
-      T("Hangi epoklar ve hangi model?", "Which epochs and which model?"),
-      T(
-        "Her epok kendi alıcı saat hatasını bilinmeyen olarak getirir: 4 epokta 3 + 4 = 7 bilinmeyen.",
-        "Each epoch adds its own receiver clock error as an unknown: with 4 epochs 3 + 4 = 7 unknowns."
-      ),
-      form(
-        field({
-          label: T("Çözüm düzeni", "Layout of the solution"),
-          type: "select",
-          value: p.lay || "one",
-          opts: [
-            ["one", T("Seçtiğim epoklar birlikte", "The chosen epochs together")],
-            [
-              "ten",
-              T(
-                "Dönem ödevi: 4 epok ayrı ve birlikte, C1C ve C2W (10 çözüm)",
-                "Term project: 4 epochs apart and together, C1C and C2W (10 solutions)"
-              )
-            ]
-          ],
-          on: (v) => {
-            p.lay = v;
-            if (v === "ten") {
-              p.start = "00:00:00";
-              p.n = 4;
-              p.gap = 360;
-            }
-            redraw();
-          }
-        }),
-        field({
-          label: T("Uydu konumu", "Satellite position"),
-          type: "select",
-          value: p.simple ? "s" : "t",
-          opts: [
-            ["t", T("Sinyalin çıktığı anda (doğrusu)", "At transmission (correct)")],
-            ["s", T("SP3'ün epok satırı (basit ders yolu)", "SP3 line of the epoch (simplified)")]
-          ],
-          on: (v) => (p.simple = v === "s"),
-          help: T(
-            "Basit yol onlarca metre sapar; nedenini rapor gösterir.",
-            "The simplified way is tens of metres off; the report shows why."
-          )
-        }),
-        field({
-          label: T("İlk epok (GPS zamanı)", "First epoch (GPS time)"),
-          value: p.start,
-          on: (v) => (p.start = v)
-        }),
-        field({
-          label: T("Epok sayısı", "Number of epochs"),
-          type: "num",
-          value: p.n,
-          on: (v) => (p.n = Math.max(1, Math.min(8, Math.round(v))))
-        }),
-        field({
-          label: T("Epoklar arası", "Spacing"),
-          type: "num",
-          unit: T("dk", "min"),
-          value: p.gap,
-          on: (v) => (p.gap = v)
-        }),
-        field({
-          label: T("Troposfer modeli", "Troposphere model"),
-          type: "select",
-          value: p.trop,
-          opts: [
-            ["saas", "Saastamoinen"],
-            ["hopfield", "Hopfield"],
-            ["hopmod", T("Düzeltilmiş Hopfield", "Modified Hopfield")],
-            ["none", T("Kullanma", "None")]
-          ],
-          on: (v) => (p.trop = v)
-        }),
-        field({
-          label: T("Ölçü", "Observable"),
-          type: "select",
-          value: p.mode,
-          opts: [
-            ["if", T("İyonosfersiz (iki frekans)", "Ionosphere-free (two frequencies)")],
-            ["single", T("Tek frekans", "Single frequency")],
-            ["C1C", T("Yalnız C/A kodu (C1C, GPS)", "C/A code only (C1C, GPS)")],
-            ["C2W", T("Yalnız P(Y) kodu (C2W, GPS)", "P(Y) code only (C2W, GPS)")]
-          ],
-          on: (v) => (p.mode = v)
-        }),
-        field({
-          label: T("Takımlar", "Constellations"),
-          type: "select",
-          value: p.sys,
-          opts: [
-            ["G", "GPS"],
-            ["GE", "GPS + Galileo"],
-            ["GREC", T("Hepsi", "All")]
-          ],
-          on: (v) => (p.sys = v)
-        }),
-        field({
-          label: T("Yörünge", "Orbits"),
-          type: "select",
-          value: p.orbit,
-          opts: [
-            ["auto", T("Varsa SP3", "SP3 if loaded")],
-            ["brdc", T("Yayın yörüngesi", "Broadcast")]
-          ],
-          on: (v) => (p.orbit = v)
-        }),
-        field({
-          label: T("Yükseklik maskesi", "Elevation mask"),
-          type: "num",
-          unit: "°",
-          value: p.mask ?? 10,
-          on: (v) => (p.mask = v)
-        })
-      ),
-      { done: true }
-    ),
-    step(
-      3,
-      T("Hesapla", "Compute"),
-      null,
-      [
-        btn(
-          T("Dengele", "Adjust"),
-          async () => {
-            try {
-              const t0 = fromHms(f.t0, p.start);
-              if (!Number.isFinite(t0))
-                throw { msg: M("Saati 12:00:00 biçiminde yaz.", "Write the time as 12:00:00.") };
-              const r = await run("epochs", {
-                  obs: f.id,
-                  times: Array.from({ length: p.n }, (_, i) => t0 + i * p.gap * 60),
-                  trop: p.trop,
-                  mode: /^C\d/.test(p.mode) ? "single" : p.mode,
-                  code: /^C\d/.test(p.mode) ? p.mode : null,
-                  simple: !!p.simple,
-                  series: p.lay === "ten",
-                  sys: p.lay === "ten" || /^C\d/.test(p.mode) ? "G" : p.sys,
-                  orbit: p.orbit,
-                  mask: p.mask ?? 10
-                }),
-                cmp = async (x) => {
-                  const it = await run("itrf", { id: f.marker, x, t: t0 });
-                  return near(
-                    byKind("result").flatMap((q) => q.data),
-                    x
-                  ).concat(
-                    it ? [{ source: M(`ITRF listesi (${it.frame})`, `ITRF listing (${it.frame})`), x: it.x }] : []
-                  );
-                };
-              p.out = r.series
-                ? seriesReport(r.series, {
-                    name: f.marker || f.name,
-                    trop: p.trop,
-                    simple: !!p.simple,
-                    iono: r.iono,
-                    other: r.other,
-                    lang: ui.lang,
-                    compare: await cmp(r.series.find((q) => q.r)?.r.x || [0, 0, 0])
-                  })
-                : epochReport(r, { name: f.marker || f.name, trop: p.trop, compare: await cmp(r.x) });
-              S.jump = true;
-              redraw();
-            } catch (e) {
-              clear(go).append(errNote(e));
-            }
-          },
-          { go: true }
-        ),
-        go
+    }),
+    field({
+      label: T("İlk epok (GPS zamanı)", "First epoch (GPS time)"),
+      value: p.start,
+      on: (v) => (p.start = v)
+    }),
+    field({
+      label: T("Epok sayısı", "Number of epochs"),
+      type: "num",
+      value: p.n,
+      on: (v) => (p.n = Math.max(1, Math.min(8, Math.round(v))))
+    }),
+    field({
+      label: T("Epoklar arası", "Spacing"),
+      type: "num",
+      unit: T("dk", "min"),
+      value: p.gap,
+      on: (v) => (p.gap = v)
+    }),
+    field({
+      label: T("Troposfer modeli", "Troposphere model"),
+      type: "select",
+      value: p.trop,
+      opts: [
+        ["saas", "Saastamoinen"],
+        ["hopfield", "Hopfield"],
+        ["hopmod", T("Düzeltilmiş Hopfield", "Modified Hopfield")],
+        ["none", T("Kullanma", "None")]
       ],
-      { done: !!p.out }
-    )
+      on: (v) => (p.trop = v)
+    }),
+    field({
+      label: T("Ölçü", "Observable"),
+      type: "select",
+      value: p.mode,
+      opts: [
+        ["if", T("İyonosfersiz (iki frekans)", "Ionosphere-free (two frequencies)")],
+        ["single", T("Tek frekans", "Single frequency")],
+        ["C1C", T("Yalnız C/A kodu (C1C, GPS)", "C/A code only (C1C, GPS)")],
+        ["C2W", T("Yalnız P(Y) kodu (C2W, GPS)", "P(Y) code only (C2W, GPS)")]
+      ],
+      on: (v) => (p.mode = v)
+    }),
+    field({
+      label: T("Takımlar", "Constellations"),
+      type: "select",
+      value: p.sys,
+      opts: [
+        ["G", "GPS"],
+        ["GE", "GPS + Galileo"],
+        ["GREC", T("Hepsi", "All")]
+      ],
+      on: (v) => (p.sys = v)
+    }),
+    field({
+      label: T("Yörünge", "Orbits"),
+      type: "select",
+      value: p.orbit,
+      opts: [
+        ["auto", T("Varsa SP3", "SP3 if loaded")],
+        ["brdc", T("Yayın yörüngesi", "Broadcast")]
+      ],
+      on: (v) => (p.orbit = v)
+    }),
+    field({
+      label: T("Yükseklik maskesi", "Elevation mask"),
+      type: "num",
+      unit: "°",
+      value: p.mask ?? 10,
+      on: (v) => (p.mask = v)
+    })
   );
-  if (p.out) root.append(reportView(p.out));
-}
 // ---- chosen epochs only: small files of the day, and what the side files say
 const PRE = () => [
   ["noon", T("Öğle epoğu", "The midday epoch"), "12:00:00"],

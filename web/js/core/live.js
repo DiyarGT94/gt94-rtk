@@ -6,9 +6,10 @@ import { solveCode } from "./spp.js";
 import { RawClock } from "./gnsslogger.js";
 import { ObsStore, RtcmReader, encEph } from "./rtcm3.js";
 import { TYPE } from "./link.js";
-import { ecef2geo, tm3 } from "./geo.js";
+import { ecef2geo, enuMat, tm3 } from "./geo.js";
 import { gps2utc, gps2cal, fmtGps } from "./time.js";
 import { M } from "./msg.js";
+import { Watch } from "./watch.js";
 export const OBSKIND = { RAW: 1, RTCM: 2 };
 const REC = 49,
   HEAD = 43,
@@ -150,12 +151,21 @@ export class LiveRover {
     let k = 0;
     for (const s in n.eph) {
       const L = (this.nav.eph[s] ||= []);
-      for (const e of n.eph[s])
+      let N = n.eph[s];
+      if (N.length > 24) {
+        // a file of a whole day: Galileo renews its elements every ten minutes, one set per half hour is enough
+        const last = {};
+        N = N.filter((e) => {
+          const t = last[!!e.fnav];
+          return t === undefined || Math.abs(e.toe - t) >= 1800 ? ((last[!!e.fnav] = e.toe), true) : false;
+        });
+      }
+      for (const e of N)
         if (!L.some((q) => q.toe === e.toe && q.iode === e.iode && q.fnav === e.fnav)) {
           L.push(e);
           k++;
         }
-      if (L.length > 24) L.splice(0, L.length - 24);
+      if (L.length > 120) L.splice(0, L.length - 120);
     }
     if (n.iono && Object.keys(n.iono).length) this.nav.iono = n.iono;
     return k;
@@ -167,13 +177,18 @@ export class LiveRover {
     if (!Array.isArray(s.x) || !s.x.every(Number.isFinite) || Math.hypot(...s.x) < 6.2e6) return false;
     if (!this.info || s.x.some((v, i) => Math.abs(v - this.info.x[i]) > 1e-4) || s.h !== this.info.h) {
       this.eng = null;
+      this.still = null;
     }
+    /* the base was set up anew: its watch starts again */ if (this.info && s.since !== this.info.since)
+      this.still = null;
     this.info = {
       name: s.name || "BASE",
       x: s.x.slice(),
       h: +s.h || 0,
       frame: s.frame || "",
-      known: s.known !== false
+      known: s.known !== false,
+      moved: +s.moved || 0,
+      since: s.since
     };
     return true;
   }
@@ -207,8 +222,17 @@ export class LiveRover {
     const d = Math.hypot(...s.x.map((v, i) => v - this.info.x[i])),
       lim = this.base.phone ? 60 : 25;
     this.off = this.off === undefined ? d : 0.9 * this.off + 0.1 * d;
-    this.alarm =
-      this.off > lim
+    // nor may it be pushed: its carrier phase shows a shift of centimetres at once
+    this.still ||= new Watch({ x: this.info.x, h: this.info.h });
+    this.still.phone = this.base.phone;
+    this.still.step(e, this.base.picker, this.eph, this.still.ref());
+    const mv = this.still.moved?.len || this.info.moved;
+    this.alarm = mv
+      ? M(
+          `Sabit istasyon yerinden oynadı (${(mv * 100).toFixed(0)} cm). Yeniden kurulana kadar çözüm kullanıma kapalı.`,
+          `The base was moved (${(mv * 100).toFixed(0)} cm). The solution stays blocked until it is set up again.`
+        )
+      : this.off > lim
         ? M(
             `Sabit istasyonun ölçtüğü konum bilinen koordinatından ${this.off.toFixed(0)} m uzakta. Koordinat yanlış girilmiş olabilir ya da uydu sinyali taklit ediliyor (spoofing). Çözüm kullanıma kapatıldı.`,
             `The position measured by the base is ${this.off.toFixed(0)} m away from its known coordinate. The coordinate may be wrong or the satellite signal is being faked (spoofing). The solution is blocked.`
@@ -282,6 +306,14 @@ export class LiveRover {
     const w = Math.max(100, 8 * this.dt()),
       renew = Math.max(60, 5 * this.dt());
     if (r.q !== 1) this.conf = null;
+    // How far the rover moved since the last epoch also follows from the change of its own carrier phase, without ambiguities and without Doppler.
+    // A fixed position that does not move along with it has jumped to other whole numbers: it waits for a new confirmation.
+    const g = ecef2geo(...r.x);
+    this.track ||= new Watch({ phone: true });
+    this.track.last = null;
+    this.track.step(e, R, this.eph, { x: r.x, R: enuMat(g.lat, g.lon), g });
+    const z = this.track.last;
+    if (z && r.q === 1 && this.last?.q === 1 && Math.hypot(z.d[0], z.d[1]) > Math.max(0.08, 5 * z.s)) this.conf = null;
     if (!this.chk ? e.t - (this.t1 ??= e.t) >= 8 : e.t - this.chk.t0 > renew)
       this.chk = { eng: new RelEngine(this.eng.xb, { ...this.ob, doppler: false, dynamics: false }), t0: e.t, no: 0 };
     if (this.chk) {

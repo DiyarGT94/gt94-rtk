@@ -16,6 +16,7 @@ import { zip, gzip, toBytes } from "./core/bytes.js";
 import { M, fail } from "./core/msg.js";
 import { cutObs, cutSp3, cutMet, cutNav, summary, sscAt, nearSsc } from "./core/reduce.js";
 import { sideData } from "./core/sides.js";
+import { residualStats } from "./core/ppp-pages.js";
 import { R2D } from "./core/const.js";
 const S = new Map();
 let seq = 0,
@@ -112,6 +113,130 @@ const context = (o, n) => {
     iono: n?.iono
   };
 };
+// which loaded file does which job for the hours t0–t1, and what stands in when there is none
+function roles(o, t0, t1, goal = "ppp") {
+  const L = [...S.values()],
+    names = (k, f) =>
+      L.filter((i) => i.kind === k && f(i.data))
+        .map((i) => i.name)
+        .join(", "),
+    sp = names("sp3", (s) => s.t[s.t.length - 1] >= t0 - 900 && s.t[0] <= t1 + 900),
+    spd = all("sp3").find((s) => s.t[s.t.length - 1] >= t0 - 900 && s.t[0] <= t1 + 900),
+    ck = names("clk", (c) => Object.values(c.sat).some((x) => x.t[x.t.length - 1] >= t0 && x.t[0] <= t1)),
+    nv = names("nav", (n) =>
+      Object.values(n.eph).some((e) => e.some((q) => Math.abs(q.toe - t0) < 14400 || (q.toe >= t0 && q.toe <= t1)))
+    ),
+    mt = names("met", (m) => m.ep.length && m.ep[0].t <= t1 && m.ep[m.ep.length - 1].t >= t0),
+    er = names("erp", () => true),
+    bq = names("blq", () => true),
+    nm = (o?.hdr.antType || "").trimEnd(),
+    cal = nm && !!antennas()?.receiver(nm),
+    ppp = goal === "ppp",
+    R = [];
+  const add = (k, t, src, ok, why, need = false) => R.push({ k, t, src, ok, why, need });
+  add(
+    "sp3",
+    M("Uydu yörüngesi (SP3)", "Satellite orbits (SP3)"),
+    sp || (nv ? M(`${nv} (yayın yörüngesi)`, `${nv} (broadcast)`) : M("yok", "none")),
+    sp ? "file" : nv && !ppp ? "file" : "miss",
+    M(
+      "Uydunun her andaki yeri, 2–3 cm doğrulukla. Alıcı kendini uydulara göre bulur; yörünge yoksa hesap yapılamaz.",
+      "Where each satellite was, to 2–3 cm. The receiver finds itself relative to the satellites; without orbits nothing can be computed."
+    ),
+    ppp || !nv
+  );
+  if (ppp)
+    add(
+      "clk",
+      M("Uydu saatleri (CLK)", "Satellite clocks (CLK)"),
+      ck ||
+        (sp
+          ? M(
+              `SP3 içindeki ${Math.round((spd.t[1] - spd.t[0]) / 60)} dakikalık saatler`,
+              `the ${Math.round((spd.t[1] - spd.t[0]) / 60)}-minute clocks inside the SP3`
+            )
+          : M("yok", "none")),
+      ck ? "file" : sp ? (t1 - t0 > 21600 ? "model" : "weak") : "miss",
+      M(
+        "Uydu saatinin 1 nanosaniye hatası 30 cm uzaklık hatasıdır. 6 saatten kısa ölçüde 30 saniyelik CLK dosyası gerekir.",
+        "One nanosecond of satellite clock is 30 cm of range. Sessions under 6 hours need the 30-second CLK file."
+      )
+    );
+  else
+    add(
+      "clk",
+      M("Uydu ve alıcı saatleri", "Satellite and receiver clocks"),
+      M("çift farkta düşer", "cancel in the double difference"),
+      "model",
+      M(
+        "İki alıcı aynı uyduyu ölçtüğü için uydu saati, iki uydu ölçüldüğü için alıcı saati yok olur.",
+        "Two receivers on one satellite remove its clock, two satellites remove the receiver clocks."
+      )
+    );
+  add(
+    "trop",
+    M("Troposfer", "Troposphere"),
+    ppp
+      ? mt
+        ? M(
+            `Kuru kısım ${mt} basıncından, ıslak kısım ölçüden kestirilir`,
+            `Dry part from the pressure in ${mt}, wet part estimated from the data`
+          )
+        : M(
+            "Kuru kısım GPT2 modelinden, ıslak kısım ölçüden kestirilir",
+            "Dry part from the GPT2 model, wet part estimated from the data"
+          )
+      : M(
+          "Kısa bazda ortak olduğu için düşer; kalanı Saastamoinen modeliyle",
+          "Common on a short baseline and cancels; the rest from the Saastamoinen model"
+        ),
+    mt && ppp ? "file" : "model",
+    M(
+      "Hava sinyali başucunda yaklaşık 2.3 m, ufka yakın 20 m geciktirir. Dosya gerekmez; hava ölçüsü (MET) varsa su buharı da hesaplanır.",
+      "Air delays the signal by about 2.3 m at the zenith and 20 m near the horizon. No file is needed; with weather data (MET) the water vapour comes out too."
+    )
+  );
+  add(
+    "iono",
+    M("İyonosfer", "Ionosphere"),
+    ppp
+      ? M("İki frekansın birleşimiyle giderilir", "Removed by combining two frequencies")
+      : M("Kısa bazda düşer", "Cancels on a short baseline"),
+    "model",
+    M(
+      "Üst atmosferdeki serbest elektronlar sinyali 1–50 m geciktirir. Gecikme frekansa bağlı olduğundan iki frekans onu ölçer.",
+      "Free electrons high up delay the signal by 1–50 m. The delay depends on frequency, so two frequencies measure it."
+    )
+  );
+  add(
+    "ant",
+    M("Anten faz merkezi", "Antenna phase centre"),
+    cal
+      ? M(`${nm.replace(/\s+/g, " ")}, IGS20 listesinden`, `${nm.replace(/\s+/g, " ")}, from the IGS20 list`)
+      : nm
+        ? M(`${nm.replace(/\s+/g, " ")} listede yok`, `${nm.replace(/\s+/g, " ")} is not in the list`)
+        : M("anten adı yazılmamış", "no antenna name given"),
+    cal ? "model" : "weak",
+    M(
+      "Sinyal antenin gövdesinde değil, yöne göre değişen bir noktada ölçülür. Düzeltilmezse yükseklik desimetrelerce kayar.",
+      "The signal is received at a point that moves with direction, not at the housing. Uncorrected, the height is off by decimetres."
+    )
+  );
+  add(
+    "tide",
+    M("Gelgit ve Dünya dönmesi", "Tides and Earth rotation"),
+    M(
+      `Katı yer gelgiti program içinde${er ? ", kutup hareketi " + er : ""}${bq ? ", okyanus yüklemesi " + bq : ""}`,
+      `Solid Earth tide built in${er ? ", polar motion " + er : ""}${bq ? ", ocean loading " + bq : ""}`
+    ),
+    "model",
+    M(
+      "Ay ve Güneş yer kabuğunu günde iki kez 30–40 cm yükseltip alçaltır.",
+      "Moon and Sun lift and lower the crust by 30–40 cm twice a day."
+    )
+  );
+  return R;
+}
 const antennas = () => {
   const u = all("antex");
   return u.length ? new Antennas(u[0]) : ant;
@@ -205,6 +330,14 @@ const API = {
     const q = quality(o, e, { iono: n?.iono });
     return { ...q, place: q.pos ? place(q.pos) : null };
   },
+  // what the project needs, before anything is computed
+  async needs({ obs, base, goal, from, to }) {
+    await aux();
+    const o = get(obs, "obs"),
+      t0 = from ?? o.ep[0].t,
+      t1 = to ?? o.ep[o.ep.length - 1].t;
+    return { t0, t1, base: base ? S.get(base)?.name : null, file: S.get(obs).name, roles: roles(o, t0, t1, goal) };
+  },
   async ppp(a, tick) {
     await aux();
     const o = cut(get(a.obs, "obs"), a);
@@ -214,11 +347,7 @@ const API = {
       { eph, nav: n } = orbits(t0, t1, "sp3"),
       ctx = context({ t0, t1 }, n);
     if (n) ctx.slot = glonassK(o.hdr, n);
-    const r = runPpp(
-      o,
-      eph,
-      ctx,
-      {
+    const opt = {
         sys: a.sys || "GRE",
         mask: a.mask ?? 7.5,
         mode: a.mode || "static",
@@ -226,8 +355,8 @@ const API = {
         pcv: a.pcv !== false,
         gradients: a.gradients !== false
       },
-      (p) => tick(p)
-    );
+      K = a.parts > 1 && opt.mode === "static" ? a.parts : 0,
+      r = runPpp(o, eph, ctx, opt, (p) => tick(K ? p * 0.55 : p));
     const g = r.geo,
       R = enuMat(g.lat, g.lon),
       met = ctx.met;
@@ -258,6 +387,29 @@ const API = {
         b.p += q[5] ** 2;
       }
     }
+    // the same hours again in equal parts, each from scratch: an honest test of the precision
+    const parts = [];
+    for (let k = 0; k < K; k++) {
+      const p0 = t0 + ((t1 - t0) * k) / K,
+        p1 = t0 + ((t1 - t0) * (k + 1)) / K;
+      try {
+        const q = runPpp(sliceObs(o, { from: p0, to: p1 }), eph, ctx, opt, (p) => tick(0.55 + (0.45 * (k + p)) / K));
+        if (q.t1 - q.t0 > (p1 - p0) * 0.4)
+          parts.push({
+            t0: q.t0,
+            t1: q.t1,
+            n: q.series.length,
+            enu: ecef2enu(
+              R,
+              q.x.map((v, i) => v - r.x[i])
+            )
+          });
+      } catch {
+        /* a part without enough data is left out */
+      }
+    }
+    const mid = parts.map((p) => p.n).sort((x, y) => x - y)[parts.length >> 1];
+    for (const p of parts) p.full = p.n > 0.6 * mid;
     const pw = met
       ? pwvSeries(
           r.series
@@ -308,6 +460,20 @@ const API = {
           rej: r.rej[s] || 0
         })),
       log: r.log,
+      stats: residualStats(r.resid, medStep(r.series)),
+      parts,
+      used: [
+        {
+          t: M("Gözlem", "Observations"),
+          src: S.get(a.obs).name,
+          why: M("Alıcının kaydettiği kod ve faz ölçüleri", "Code and phase recorded by the receiver")
+        },
+        ...roles(o, t0, t1, "ppp").map(({ t, src, why }) => ({ t, src, why }))
+      ],
+      slips: Object.entries(r.arcs.slips)
+        .flatMap(([s, L]) => L.filter((q) => q.why !== "gap").map((q) => ({ s, ...q })))
+        .sort((x, y) => x.t - y.t)
+        .slice(0, 2000),
       antenna: r.antenna,
       trop: r.trop,
       opt: {

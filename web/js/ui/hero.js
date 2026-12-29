@@ -391,8 +391,8 @@ export function hero(host, cap) {
       R = nar ? Math.min(w * 0.5 - 30, (hz - top) * 0.54 - 10, 240) : Math.min(w * 0.245, hz * 0.535 - 22),
       cx = nar ? w / 2 : w - R - Math.max(48, w * 0.05),
       cy = nar ? top + R + 26 : R + 40,
-      s = nar ? Math.max(42, Math.min(62, w * 0.128)) : Math.max(62, Math.min(88, w * 0.082));
-    L = { nar, hz, R, cx, cy, s, fov: 2 * Math.atan(h / 2 / (s * 15)), oy: 1 - (2 * hz) / h, camX: nar ? 2.3 : 0.55 };
+      s = nar ? Math.max(36, Math.min(62, w * 0.113)) : Math.max(62, Math.min(88, w * 0.082));
+    L = { nar, hz, R, cx, cy, s, fov: 2 * Math.atan(h / 2 / (s * 15)), oy: 1 - (2 * hz) / h, camX: nar ? 2.85 : 0.55 };
   };
   const size = () => {
     const r = host.getBoundingClientRect();
@@ -558,13 +558,13 @@ export function hero(host, cap) {
       ]) {
         c2.fillStyle = col;
         c2.beginPath();
-        c2.moveTo(0, hz + 3);
+        c2.moveTo(0, hz + 26);
         for (let x = 0; x <= w + 12; x += 12)
           c2.lineTo(
             x,
             hz + 2 - a * (0.55 + 0.45 * Math.sin(x * 0.0052 * k + k * 1.7) + 0.35 * Math.sin(x * 0.0137 * k + k))
           );
-        c2.lineTo(w + 12, hz + 3);
+        c2.lineTo(w + 12, hz + 26);
         c2.fill();
       }
       if (!S) {

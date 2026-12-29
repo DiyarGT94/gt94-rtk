@@ -2,6 +2,7 @@
 import { toText, gunzip, uncompressZ, unzip } from "./bytes.js";
 import { isCrinex, crx2rnx } from "./hatanaka.js";
 import { parseObs, parseNav, parseMet } from "./rinex.js";
+import { writeObs } from "./rinex.js";
 import { parseSp3, parseClk, parseErp, parseIonex, parseAntex } from "./eph.js";
 import { parseGnssLog, phoneReport, RawClock } from "./gnsslogger.js";
 import { unpackRaw } from "./live.js";
@@ -117,8 +118,8 @@ export async function openFile(name, u8, depth = 0) {
         kind: "obs",
         data: g,
         info: M(
-          `${fmtGps(g.ep[0].t).slice(0, 16)} – ${fmtGps(g.ep[g.ep.length - 1].t).slice(11, 16)}, ${g.ep.length} epok`,
-          `${fmtGps(g.ep[0].t).slice(0, 16)} – ${fmtGps(g.ep[g.ep.length - 1].t).slice(11, 16)}, ${g.ep.length} epochs`
+          `${fmtGps(g.ep[0].t).slice(0, 16)} – ${fmtGps(g.ep[g.ep.length - 1].t).slice(11, 16)}, ${g.ep.length} epok${g.every > 1 ? `, büyük kayıt: ${g.every} saniyede bir alındı` : ""}`,
+          `${fmtGps(g.ep[0].t).slice(0, 16)} – ${fmtGps(g.ep[g.ep.length - 1].t).slice(11, 16)}, ${g.ep.length} epochs${g.every > 1 ? `, large recording: every ${g.every} seconds taken` : ""}`
         ),
         phone: r
       }
@@ -307,12 +308,39 @@ export function eachRaw(u8, on) {
   }
   return head;
 }
-export function readRaw(u8) {
+// Keeps every n-th second. A phase break in an epoch that is left out is carried to the next one that stays.
+export class Thin {
+  constructor(every = 1) {
+    this.every = every;
+    this.good = new Map();
+    this.n = 0;
+    this.first = true;
+  }
+  pass(q) {
+    if (this.every <= 1) return true;
+    if (Math.round(q.t) % this.every) {
+      this.n++;
+      for (const o of q.list)
+        if (o.L && !(o.lli & 1)) this.good.set(o.sat + o.code, (this.good.get(o.sat + o.code) || 0) + 1);
+      return false;
+    }
+    if (!this.first && this.n)
+      for (const o of q.list) if (o.L && (this.good.get(o.sat + o.code) || 0) < this.n) o.lli = (o.lli || 0) | 1;
+    this.good.clear();
+    this.n = 0;
+    this.first = false;
+    return true;
+  }
+}
+// a day at one epoch a second is about 260 MB; for computing, a few seconds between the epochs lose nothing
+export const thinFor = (bytes) => (bytes > 3e8 ? 15 : bytes > 6e7 ? 5 : 1);
+export function readRaw(u8, { every = thinFor(u8.length) } = {}) {
   const S = new ObsStore(),
     R = new RawClock(),
+    F = new Thin(every),
     h = eachRaw(u8, (e) => {
       const q = R.epoch(e.clk, e.list);
-      if (q && !(S.ep.length && q.t <= S.ep[S.ep.length - 1].t)) S.add(q.t, q.list);
+      if (q && !(S.ep.length && q.t <= S.ep[S.ep.length - 1].t) && F.pass(q)) S.add(q.t, q.list);
     }),
     d = [];
   for (let i = 1; i < Math.min(300, S.ep.length); i++) d.push(S.ep[i].t - S.ep[i - 1].t);
@@ -328,7 +356,110 @@ export function readRaw(u8) {
     dHEN: [+h.antH || 0, 0, 0],
     program: h.app || "geodazi"
   });
-  return { hdr: S.hdr, ep: S.ep, types: S.types, stat: R.stat, fix: [], head: h };
+  return { hdr: S.hdr, ep: S.ep, types: S.types, stat: R.stat, fix: [], head: h, every };
+}
+// ---- the same for recordings too large for the memory of a phone: read and written piece by piece
+export async function eachRawStream(chunks, on) {
+  let b = new Uint8Array(0),
+    head = null;
+  for await (const c of chunks) {
+    const u = new Uint8Array(b.length + c.length);
+    u.set(b);
+    u.set(c, b.length);
+    b = u;
+    let i = 0;
+    if (!head) {
+      const z = b.indexOf(10, 7);
+      if (z < 0) continue;
+      try {
+        head = JSON.parse(toText(b.subarray(7, z)));
+      } catch {
+        head = {};
+      }
+      i = z + 1;
+    }
+    const d = new DataView(b.buffer);
+    while (i + 4 <= b.length) {
+      const n = d.getUint32(i);
+      if (n < 43 || n > 13000) return head;
+      if (i + 4 + n > b.length) break;
+      const e = unpackRaw(b.subarray(i + 4, i + 4 + n));
+      if (e) on(e);
+      i += 4 + n;
+    }
+    b = b.slice(i);
+  }
+  return head || {};
+}
+export async function* streamOf(response) {
+  const r = response.body.getReader();
+  for (;;) {
+    const { value, done } = await r.read();
+    if (done) return;
+    yield value;
+  }
+}
+// open() gives the recording from its start each time it is called; write(text) receives the RINEX file in pieces
+export async function rawToRinex(open, write, { every = 1, on = null } = {}) {
+  const T = new ObsStore(),
+    run = async (S, use) => {
+      const R = new RawClock(),
+        F = new Thin(every);
+      let last = -1,
+        n = 0;
+      const h = await eachRawStream(await open(), (e) => {
+        const q = R.epoch(e.clk, e.list);
+        if (!q || q.t <= last || !F.pass(q)) return;
+        last = q.t;
+        use(S.add(q.t, q.list), ++n);
+      });
+      return { h, R, n };
+    };
+  let first = null,
+    end = null,
+    prev = null;
+  const D = [],
+    a = await run(T, (e, n) => {
+      first ??= e;
+      end = e;
+      if (prev !== null && D.length < 300) D.push(e.t - prev);
+      prev = e.t;
+      T.ep.length = 0;
+      if (n % 2000 === 0) on?.(0, n);
+    });
+  if (!first) return 0;
+  D.sort((x, y) => x - y);
+  const h = a.h,
+    hdr = {
+      ...T.hdr,
+      marker: h.marker || "PHONE",
+      recType: [h.man, h.model].filter(Boolean).join(" ") || "ANDROID",
+      interval: Math.round((D[D.length >> 1] || 1) * 10) / 10,
+      slot: a.R.slot,
+      dHEN: [+h.antH || 0, 0, 0]
+    },
+    cut = (s) => {
+      const i = s.indexOf("END OF HEADER");
+      return [s.slice(0, s.indexOf("\n", i) + 1), s.slice(s.indexOf("\n", i) + 1)];
+    },
+    all = Object.fromEntries(Object.keys(T.types).map((s) => [s + "01", T.types[s].map(() => 0)]));
+  // the header lists every signal of the session, whichever epoch it appeared in
+  write(cut(writeObs({ hdr, types: T.types, ep: [{ ...first, sat: { ...all, ...first.sat } }, end] }))[0]);
+  const S = new ObsStore();
+  S.types = T.types;
+  let L = [];
+  const flush = () => {
+    if (L.length) write(cut(writeObs({ hdr, types: T.types, ep: L }))[1]);
+    L = [];
+  };
+  const b = await run(S, (e, n) => {
+    L.push(e);
+    S.ep.length = 0;
+    if (L.length >= 400) flush();
+    if (n % 2000 === 0) on?.(n / a.n, n);
+  });
+  flush();
+  return b.n;
 }
 // the same recording as text for other GNSS software that reads GnssLogger files
 export function rawToLogger(u8) {

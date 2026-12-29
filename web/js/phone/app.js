@@ -6,6 +6,7 @@ import {
   save,
   load,
   clear,
+  S,
   asset,
   btn,
   field,
@@ -16,7 +17,7 @@ import {
   note,
   toast,
   b64,
-  saveInApp,
+  saveFile,
   panel
 } from "../ui/core.js";
 import { ambient, setOrbits } from "../ui/sky.js";
@@ -27,19 +28,20 @@ import { newPairCode, cleanCode, TYPE } from "../core/link.js";
 import { Fleet, Averager, PLACES } from "../core/fleet.js";
 import { unpackRaw, stationMsg, ephMsg, nmea, guide, Stream } from "../core/live.js";
 import { RawClock } from "../core/gnsslogger.js";
-import { skyPlot, toSvg } from "../core/draw.js";
 import { productPlan } from "../core/products.js";
-import { parseNav, writeObs } from "../core/rinex.js";
-import { gunzip, toText, toBytes } from "../core/bytes.js";
-import { readRaw, rawToLogger } from "../core/files.js";
+import { parseNav } from "../core/rinex.js";
+import { gunzip, toText } from "../core/bytes.js";
+import { rawToLogger, rawToRinex, streamOf } from "../core/files.js";
+import { Watch } from "../core/watch.js";
+import { gnssView, checkLines } from "../ui/gnssview.js";
+import { codePoint } from "../ui/codes.js";
 import { unixToGps } from "../core/time.js";
-import { ecef2geo, enuMat, ecef2enu } from "../core/geo.js";
-import { solveCode } from "../core/spp.js";
+import { ecef2geo } from "../core/geo.js";
 const u8 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)),
   dec = new TextDecoder(),
   te = new TextEncoder(),
   D = Math.PI / 180,
-  P = load("phone", { name: "", ant: 0, C: {}, code: "", host: "", every: 1, know: "yes", nmeaLan: false }),
+  P = load("phone", { name: "", ant: 0, C: {}, code: "", host: "", every: 1, know: "code", nmeaLan: false }),
   keep = () => save("phone", P);
 let tab = "measure",
   st = { run: false },
@@ -51,9 +53,9 @@ let tab = "measure",
   plan = load("plan", null),
   nav = null,
   navAt = 0,
-  pos = null,
+  str = null,
+  w = null,
   test = null,
-  off = null,
   view = {},
   live = null,
   main,
@@ -74,6 +76,7 @@ const info = () => {
 const IC = {
     log: "M12 9 7 21M12 9l5 12M12 9v12M9 6a3 3 0 1 1 6 0 3 3 0 0 1-6 0z",
     base: "M12 11 7 21M12 11l5 10M12 11v10M5 9a7 7 0 0 1 14 0M8 9.500a4 4 0 0 1 8 0",
+    look: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 3v18M3 12h18M8 8h.01M15.500 7h.01M16 15h.01M7.500 16h.01",
     rover:
       "M4 15V9l2-4h6l1.500 4H20v6M4 15h1M10 15h5M20 15h-1M7.500 18a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5zM17 17.500a1.700 1.700 0 1 0 0-3.400 1.700 1.700 0 0 0 0 3.400zM9 3h2",
     test: "M8 3h8v18H8zM11 18h2M10.500 10l1.200 1.400 2-2.800"
@@ -121,9 +124,11 @@ globalThis.gz = (kind, data) => {
         view.p = null;
         if (m === "log") tab = "files";
       }
-      /* a finished recording: show it */ if (was !== st.run) draw();
-      else live?.();
-    } else if (kind === "sky")
+      /* a finished recording: show it */ if (was !== st.run) {
+        draw();
+        scrollTo(0, 0);
+      } else live?.();
+    } else if (kind === "sky") {
       sky = JSON.parse(data).map((s) => ({
         sat:
           ({ 1: "G", 3: "R", 4: "J", 5: "C", 6: "E" }[s[0]] || "S") +
@@ -134,7 +139,8 @@ globalThis.gz = (kind, data) => {
         used: !!s[5],
         f: s[6]
       }));
-    else if (kind === "fix") {
+      w?.sky(sky, w.t);
+    } else if (kind === "fix") {
       fix = JSON.parse(data);
       autoStation();
     } else if (kind === "raw") raw(u8(data));
@@ -153,12 +159,22 @@ const stationJson = (X, known) => {
     name: P.name || "BAZ",
     x: X.map((v) => +v.toFixed(4)),
     h: +P.ant || 0,
-    known,
+    known: known && !w?.moved,
+    moved: w?.moved ? +w.moved.len.toFixed(3) : 0,
+    since: st.start || 0,
     geo: [g.lat / D, g.lon / D, g.h]
   });
 };
+// the coordinate the base works with: from the point code, typed in, or none
+const known = () => {
+  if (P.know === "code") {
+    const q = codePoint(P.point, P.codes);
+    return q && !q.msg ? q.x : null;
+  }
+  return P.know === "yes" ? coordXyz(P.C) : null;
+};
 function autoStation() {
-  if (!st.run || st.mode !== "base" || P.know === "yes" || P.auto || !(fix.acc < 30)) return;
+  if (!st.run || st.mode !== "base" || P.know !== "no" || P.auto || !(fix.acc < 30)) return;
   const x = geo2(fix);
   mean = mean ? { n: mean.n + 1, s: mean.s.map((v, i) => v + x[i]) } : { n: 1, s: x };
   if (mean.n < 20) return;
@@ -169,16 +185,37 @@ function begin() {
   mean = null;
   sol = null;
   trail = [];
-  off = null;
+  str = new Stream();
+  told = false;
+  w = new Watch({ x: st.mode === "base" ? known() : null, h: +P.ant || 0, phone: true, name: P.name });
   test = st.mode === "test" ? { R: new RawClock(), n: 0, disc: new Set(), t0: Date.now(), done: null } : null;
   aver = null;
   rover = st.mode === "rover" ? new Fleet({ height: +st.cfg?.antH || 0, limit: 0.06, id: st.id || 0 }) : null;
   if (rover && nav) rover.addNav(nav.nav);
-  pos = st.mode === "base" ? new Stream() : null;
   GZ.screen(st.mode === "rover");
   wantNav();
 }
+let told = false;
+// every epoch goes through the watch: sky, signal, position, movement. A rover moves, so for it only the signal counts.
+function look(b) {
+  const o = st.mode === "rover" ? null : nav?.main.eph || null;
+  for (const e of str.bytes(b)) {
+    w.add(e, str.picker, o, { iono: nav?.nav.iono });
+    if (st.mode === "base" && nav && st.epochs % 30 === 5) GZ.eph(b64(ephMsg(nav.nav, Object.keys(e.sat), e.t)));
+  }
+  /* a pushed tripod: the coordinate no longer holds, and every rover hears it at once */ if (
+    st.mode === "base" &&
+    w.moved &&
+    !told
+  ) {
+    told = true;
+    const x = known() || P.auto;
+    if (x) GZ.station(stationJson(x, false));
+    draw();
+  }
+}
 function raw(b) {
+  if (w) look(b);
   if (test && !test.done) {
     const e = unpackRaw(b);
     if (e) {
@@ -201,21 +238,6 @@ function raw(b) {
           TYPE.STATION,
           b64(stationMsg({ name: P.name || T("gezici", "rover"), moving: true, len: P.len || null }))
         );
-    }
-  }
-  if (pos && nav) {
-    for (const e of pos.bytes(b)) {
-      const x = coordXyz(P.C),
-        s = solveCode(e, pos.picker, nav.main.eph, { mask: 10, phone: pos.phone, iono: nav.nav.iono });
-      if (!s || !s.dop || s.dop.pdop > 6) continue;
-      const k = P.know === "yes" && x ? x : P.auto || s.x,
-        g = ecef2geo(...k),
-        d = ecef2enu(
-          enuMat(g.lat, g.lon),
-          s.x.map((v, i) => v - k[i])
-        );
-      off = off ? off.map((v, i) => v * 0.95 + d[i] * 0.05) : d;
-      if (st.epochs % 30 === 5) GZ.eph(b64(ephMsg(nav.nav, Object.keys(e.sat), e.t)));
     }
   }
   wantNav();
@@ -370,6 +392,25 @@ function frame(f) {
     save("plan", plan);
     toast(M(`Plan geldi: ${plan.name}`, `Plan received: ${plan.name}`));
   }
+  if (f.t === TYPE.CODES) {
+    // the computer sends solved points; a base may be told to use one while it goes on measuring
+    const m = JSON.parse(dec.decode(p));
+    P.codes = [...(m.list || []), ...(P.codes || []).filter((z) => !(m.list || []).some((q) => q.id === z.id))].slice(
+      0,
+      60
+    );
+    keep();
+    if (st.mode === "base" && m.use === st.id && m.list?.[0]) {
+      const z = m.list[0];
+      Object.assign(P, { know: "code", point: z.code || z.id, name: z.name || P.name, ant: z.h ?? P.ant });
+      keep();
+      w = new Watch({ x: z.x, h: +P.ant || 0, phone: true, name: P.name });
+      told = false;
+      GZ.station(stationJson(z.x, true));
+      toast(M(`Nokta kodu geldi: ${z.id || z.name}`, `Point code received: ${z.id || z.name}`));
+      draw();
+    }
+  }
 }
 // ---- pages
 const start = (mode, o = {}) => {
@@ -410,45 +451,39 @@ const start = (mode, o = {}) => {
     link: M("Ağ açılamadı. Kodu kontrol et.", "The network could not be opened. Check the code."),
     nogps: M("Bu cihaz ham GNSS ölçüsü vermiyor.", "This device gives no raw GNSS measurements.")
   };
-const skyBox = () => {
-    const b = h("div", { style: "max-width:380px;margin:0 auto" });
-    b.paint = () => {
-      b.innerHTML = toSvg(
-        skyPlot({
-          w: 360,
-          h: 384,
-          now: sky.filter((s) => s.S > 0 && s.el > 0),
-          compass: T({ tr: "KDGB", en: "NESW" }).split("")
-        }),
-        { title: T("Gökyüzü", "Sky") }
-      );
-    };
-    return b;
-  },
-  warn = () =>
-    st.error
-      ? note("bad", ERR[st.error] || M(st.error, st.error))
-      : st.weak
+const warn = () =>
+  st.error
+    ? note("bad", ERR[st.error] || M(st.error, st.error))
+    : st.weak
+      ? note(
+          "warn",
+          M(
+            "Bütün sinyaller aynı anda zayıfladı: anten kapandı ya da yakında bir karıştırıcı (jamming) var.",
+            "All signals weakened at the same moment: the antenna is covered, or a jammer is near."
+          )
+        )
+      : st.age > 5000
         ? note(
             "warn",
             M(
-              "Bütün sinyaller aynı anda zayıfladı: anten kapandı ya da yakında bir karıştırıcı (jamming) var.",
-              "All signals weakened at the same moment: the antenna is covered, or a jammer is near."
+              "Epok gelmiyor. Telefonu açık gökyüzüne çıkar.",
+              "No epochs are arriving. Take the phone under the open sky."
             )
           )
-        : st.age > 5000
+        : st.heat >= 3
           ? note(
               "warn",
               M(
-                "Epok gelmiyor. Telefonu açık gökyüzüne çıkar.",
-                "No epochs are arriving. Take the phone under the open sky."
+                "Telefon çok ısındı; Android yongayı yavaşlatabilir. Gölgeye al, kılıfını çıkar.",
+                "The phone is very hot; Android may slow the chip down. Put it in the shade and take off the cover."
               )
             )
           : null;
 function running() {
-  const sk = skyBox(),
+  const gv = gnssView({ one: true, id: "gvp" }),
+    ck = h("div"),
     a = h("div"),
-    w = h("div"),
+    wn = h("div"),
     m = st.mode;
   const secs = () => (Date.now() - st.start) / 1000;
   if (m === "rover") {
@@ -482,7 +517,7 @@ function running() {
       }),
       s = h("div");
     live = () => {
-      clear(w).append(...[warn()].filter(Boolean));
+      clear(wn).append(...[warn()].filter(Boolean));
       const g = (view.g = plan && sol && plan.cm === view.cm ? guide(plan, sol.tm, sol.course) : null);
       clear(a).append(
         h(
@@ -569,7 +604,7 @@ function running() {
       if (sol) pad.draw();
     };
     return [
-      w,
+      wn,
       h("section.panel", a, s),
       pad.el,
       h("div", { style: "height:12px" }),
@@ -597,7 +632,7 @@ function running() {
   if (m === "test") {
     const r = h("div");
     live = () => {
-      clear(w).append(...[warn()].filter(Boolean));
+      clear(wn).append(...[warn()].filter(Boolean));
       clear(r);
       if (test?.done) r.append(...test.done);
       else
@@ -611,19 +646,21 @@ function running() {
             )
           )
         );
-      sk.paint();
+      gv.paint(w);
     };
-    return [w, h("section.panel", h("h2", T("Cihaz testi", "Device test")), r), h("section.panel", sk), stopBtn()];
+    return [wn, h("section.panel", h("h2", T("Cihaz testi", "Device test")), r), h("section.panel", gv), stopBtn()];
   }
   live = () => {
     const s = secs();
-    clear(w).append(...[warn()].filter(Boolean));
+    clear(wn).append(...[warn()].filter(Boolean));
     clear(a).append(
       h("div.big", hm(s)),
       kv([
         [T("Epok", "Epochs"), String(st.epochs)],
         [T("Çözümde uydu", "Satellites used"), String(st.sats)],
-        st.file ? [T("Dosya", "File"), mb(st.bytes || 0)] : null,
+        st.file
+          ? [T("Dosya", "File"), mb(st.bytes || 0) + (st.parts > 1 ? T(`, ${st.parts}. gün`, `, day ${st.parts}`) : "")]
+          : null,
         st.file
           ? [
               T("Bu hızla yer", "Room at this rate"),
@@ -663,16 +700,12 @@ function running() {
       const i = info();
       a.append(
         h("p.txt", (i.ip || []).map((q) => `${q}:${i.port}`).join("  ")),
-        off
+        !known()
           ? note(
-              Math.hypot(off[0], off[1]) > 40 ? "bad" : "info",
+              "info",
               M(
-                P.know === "yes"
-                  ? `Ölçülen konum, girdiğin koordinattan ${Math.hypot(off[0], off[1]).toFixed(1)} m uzakta. Telefonda 10 metreye kadar olağandır; daha büyükse koordinat yanlıştır.`
-                  : "Koordinat bilinmiyor: gezici doğru vektörü bulur ama mutlak konum birkaç metre kayıktır.",
-                P.know === "yes"
-                  ? `The measured position is ${Math.hypot(off[0], off[1]).toFixed(1)} m away from the coordinate you entered. Up to 10 metres is normal for a phone; more means a wrong coordinate.`
-                  : "The coordinate is unknown: the rover finds the right vector but the absolute position is off by metres."
+                "Koordinat bilinmiyor: gezici doğru vektörü bulur ama mutlak konum birkaç metre kayıktır.",
+                "The coordinate is unknown: the rover finds the right vector but the absolute position is off by metres."
               )
             )
           : "",
@@ -686,12 +719,22 @@ function running() {
         )
       );
     }
-    sk.paint();
+    clear(ck).append(checkLines(w.checks()));
+    gv.paint(w);
   };
+  if (m === "look") return [wn, h("section.panel", gv), h("section.panel", ck), stopBtn()];
   return [
-    w,
+    wn,
     h("section.panel", h("h2", m === "log" ? T("Statik kayıt", "Static log") : T("Sabit istasyon", "Base")), a),
-    h("section.panel", sk),
+    h(
+      "section.panel",
+      h(
+        "h2",
+        m === "base" ? T("İstasyon kendini denetliyor", "The base checks itself") : T("Ölçü nasıl?", "How is the data?")
+      ),
+      ck
+    ),
+    h("section.panel", gv),
     stopBtn()
   ];
 }
@@ -913,7 +956,9 @@ const SETUP = {
     )
   ],
   base: () => {
-    const ok = P.know !== "yes" || coordXyz(P.C),
+    if (!["code", "yes", "no"].includes(P.know)) P.know = "code";
+    const q = P.know === "code" ? codePoint(P.point, P.codes) : null,
+      ok = P.know === "no" || !!known(),
       code = cleanCode(P.code).length >= 25;
     return [
       h("h1", T("Sabit istasyon", "Base")),
@@ -928,8 +973,9 @@ const SETUP = {
         T("Noktanın koordinatı", "Coordinate of the point"),
         options(
           [
-            ["yes", T("Biliyorum", "I know it")],
-            ["no", T("Bilmiyorum, yaklaşık olsun", "I do not, approximate is fine")]
+            ["code", T("Nokta kodum var", "I have a point code")],
+            ["yes", T("Koordinatı yazacağım", "I will type the coordinate")],
+            ["no", T("Bilmiyorum, yaklaşık olsun", "I do not know it, approximate is fine")]
           ],
           P.know,
           (v) => {
@@ -939,6 +985,54 @@ const SETUP = {
             draw();
           }
         ),
+        P.know === "code"
+          ? h(
+              "div",
+              { style: "margin-top:14px" },
+              form(
+                field({
+                  label: T("Noktanın kodu", "Code of the point"),
+                  value: P.point || "",
+                  ph: "YXP-KP2",
+                  list: "pcodes",
+                  help: T(
+                    "Bu telefonda çözüldüyse 6, değilse 30 karakter.",
+                    "6 characters if solved on this phone, otherwise 30."
+                  ),
+                  on: (v) => {
+                    P.point = v.trim();
+                    const z = codePoint(P.point, P.codes);
+                    if (z && !z.msg) {
+                      if (z.name) P.name = z.name;
+                      if (Number.isFinite(z.ant)) P.ant = z.ant;
+                    }
+                    keep();
+                    draw();
+                  }
+                })
+              ),
+              h(
+                "datalist",
+                { id: "pcodes" },
+                [...S.points, ...(P.codes || [])].filter((z) => z.id).map((z) => h("option", { value: z.id }, z.name))
+              ),
+              q?.msg
+                ? note("bad", q.msg)
+                : q
+                  ? note(
+                      "ok",
+                      M(
+                        `${q.name || q.id}: ${geoDeg(q.x)
+                          .map((v) => v.toFixed(7) + "°")
+                          .join("  ")}, ${q.geo.h.toFixed(3)} m, ${q.frame}`,
+                        `${q.name || q.id}: ${geoDeg(q.x)
+                          .map((v) => v.toFixed(7) + "°")
+                          .join("  ")}, ${q.geo.h.toFixed(3)} m, ${q.frame}`
+                      )
+                    )
+                  : null
+            )
+          : null,
         P.know === "yes"
           ? h(
               "div",
@@ -976,9 +1070,12 @@ const SETUP = {
         btn(
           T("Yayını başlat", "Go on air"),
           () => {
-            const x = P.know === "yes" ? coordXyz(P.C) : null;
-            if (P.know === "yes" && !x) return toast(M("Koordinatı eksiksiz gir.", "Enter the complete coordinate."));
+            const x = known();
+            if (P.know !== "no" && !x)
+              return toast(M("Kodu ya da koordinatı eksiksiz gir.", "Enter the code or the complete coordinate."));
             P.auto = null;
+            w = null;
+            st.start = Date.now();
             start("base", {
               file: true,
               antH: +P.ant || 0,
@@ -1086,6 +1183,33 @@ const SETUP = {
     )
   ]
 };
+// a recording of days is read and written piece by piece, never as a whole
+async function rinex(f, on) {
+  const url = "/olcu/" + encodeURIComponent(f.name),
+    name = f.name.replace(/\.gzr$/, ".rnx"),
+    open = async () => (GZ._file ? [GZ._file(f.name)] : streamOf(await fetch(url)));
+  if (!GZ.writeBegin) {
+    const L = [],
+      n = await rawToRinex(open, (t) => L.push(t), { on });
+    await saveFile(name, new TextEncoder().encode(L.join("")), "text/plain");
+    return n;
+  }
+  const id = GZ.writeBegin(name, "text/plain");
+  if (!id) throw new Error(T("Dosya açılamadı.", "The file could not be opened."));
+  const e = new TextEncoder(),
+    n = await rawToRinex(
+      open,
+      (t) => {
+        const u = e.encode(t);
+        for (let i = 0; i < u.length; i += 393216)
+          if (!GZ.writeChunk(id, b64(u.subarray(i, i + 393216))))
+            throw new Error(T("Dosya yazılamadı.", "The file could not be written."));
+      },
+      { on }
+    );
+  GZ.writeEnd(id);
+  return n;
+}
 const geo2 = (f) => {
   const a = f.lat * D,
     b = f.lon * D,
@@ -1104,6 +1228,34 @@ const mode = (k, t, d) =>
     html: icon(k) + `<b>${t}</b><span>${d}</span>`
   });
 const PAGE = {
+  sat: () => {
+    if (st.run) {
+      const gv = gnssView({ one: true, id: "gvs" }),
+        ck = h("div");
+      live = () => {
+        if (!w) return;
+        if (st.mode !== "rover") clear(ck).append(checkLines(w.checks()));
+        gv.paint(w);
+      };
+      return [
+        h("h1", T("Uydular", "Satellites")),
+        h("section.panel", gv),
+        st.mode === "rover" ? null : h("section.panel", ck),
+        st.mode === "look" ? stopBtn() : null
+      ];
+    }
+    return [
+      h("h1", T("Uydular", "Satellites")),
+      h(
+        "p.lead",
+        T(
+          "Kayıt yapmadan gökyüzüne bak: hangi uydular görünüyor, sinyal ne kadar güçlü, nokta ölçüme uygun mu?",
+          "Look at the sky without recording: which satellites are visible, how strong is the signal, is the point fit for measuring?"
+        )
+      ),
+      wide(btn(T("Uyduları göster", "Show the satellites"), () => start("look"), { go: true }))
+    ];
+  },
   measure: () =>
     st.run
       ? running()
@@ -1138,7 +1290,10 @@ const PAGE = {
           ],
   files: () => {
     const L = JSON.parse(GZ.files()).sort((a, b) => b.time - a.time),
-      one = async (f) => new Uint8Array(await (await fetch("/olcu/" + encodeURIComponent(f.name))).arrayBuffer());
+      one = async (f) =>
+        GZ._file
+          ? GZ._file(f.name)
+          : new Uint8Array(await (await fetch("/olcu/" + encodeURIComponent(f.name))).arrayBuffer());
     return [
       h("h1", T("Kayıtlar", "Recordings")),
       L.length
@@ -1153,7 +1308,7 @@ const PAGE = {
                 btn(
                   T("Hesapla", "Compute"),
                   () => {
-                    location.href = "index.html?olcu=" + encodeURIComponent(f.name) + "#ppp";
+                    location.href = "index.html?olcu=" + encodeURIComponent(f.name) + "#proje";
                   },
                   { sm: true, go: true }
                 ),
@@ -1162,9 +1317,7 @@ const PAGE = {
                   async () => {
                     busy.textContent = T("Çevriliyor…", "Converting…");
                     try {
-                      const o = readRaw(await one(f));
-                      await saveInApp(f.name.replace(/\.gzr$/, ".rnx"), toBytes(writeObs(o)), "text/plain");
-                      busy.textContent = `${o.ep.length} ${T("epok", "epochs")}`;
+                      busy.textContent = `${await rinex(f, (q) => (busy.textContent = T(`Çevriliyor, %${Math.round(q * 100)}`, `Converting, ${Math.round(q * 100)} %`)))} ${T("epok, Download/Geodazi klasöründe", "epochs, in Download/Geodazi")}`;
                     } catch (e) {
                       busy.textContent = e.msg ? T(e.msg) : e.message;
                     }
@@ -1175,7 +1328,7 @@ const PAGE = {
                   "GnssLogger",
                   async () => {
                     busy.textContent = T("Çevriliyor…", "Converting…");
-                    await saveInApp(f.name.replace(/\.gzr$/, ".txt"), rawToLogger(await one(f)), "text/plain");
+                    await saveFile(f.name.replace(/\.gzr$/, ".txt"), rawToLogger(await one(f)), "text/plain");
                     busy.textContent = "";
                   },
                   { sm: true }
@@ -1239,7 +1392,7 @@ const PAGE = {
               btn(
                 "CSV",
                 () =>
-                  saveInApp(
+                  saveFile(
                     "noktalar.csv",
                     "kind;name;tm;e_m;n_m;h_m;q;seconds;sd_m\r\n" +
                       P.points
@@ -1345,7 +1498,24 @@ const PAGE = {
                 "On this phone “Force full GNSS measurements” must be on in the developer options."
               )
         ),
-        i.sdk < 31 ? btn(T("Geliştirici seçenekleri", "Developer options"), () => GZ.open("dev"), { sm: true }) : null
+        i.sdk < 31 ? btn(T("Geliştirici seçenekleri", "Developer options"), () => GZ.open("dev"), { sm: true }) : null,
+        h(
+          "p",
+          { style: "margin-top:14px" },
+          T(
+            "Android bellek sıkışınca uygulamayı kapatırsa kaydı kendisi yeniden başlatır. Bunun ekran kapalıyken de çalışması için konum iznini “Her zaman” yap. Kayıt her gün yeni bir dosyaya geçer; telefon kapanırsa en çok son on saniye kaybolur.",
+            "If Android closes the app when memory runs short, it starts the recording again by itself. For this to work with the screen off set the location permission to “All the time”. The recording moves to a new file every day; if the phone dies you lose ten seconds at most."
+          )
+        ),
+        GZ.always
+          ? btn(
+              GZ.always()
+                ? T("Konum izni: her zaman ✓", "Location: all the time ✓")
+                : T("Konum iznini “her zaman” yap", "Allow location all the time"),
+              () => GZ.open("always"),
+              { sm: true }
+            )
+          : null
       ),
       panel(
         T("Bu telefon", "This phone"),
@@ -1378,6 +1548,7 @@ function draw() {
       "nav.tabs",
       [
         ["measure", T("Ölç", "Measure")],
+        ["sat", T("Uydular", "Satellites")],
         ["files", T("Kayıtlar", "Files")],
         ["site", T("Hesap", "Compute")],
         ["set", T("Ayarlar", "Settings")]
@@ -1411,7 +1582,7 @@ function draw() {
       })
     )
   );
-  if (GZ.rehearsal && tab === "measure" && !st.run)
+  if (GZ.rehearsal && self === top && tab === "measure" && !st.run)
     main.append(h("div.foot", h("a", { href: "index.html" }, "‹ geodazi"), h("span", { "data-gt94": true })));
   globalThis.GT94Link?.();
   live?.();

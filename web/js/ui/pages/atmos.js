@@ -4,7 +4,6 @@ import {
   T,
   S,
   st,
-  head,
   step,
   panel,
   btn,
@@ -18,7 +17,8 @@ import {
   fileBox,
   run,
   link,
-  clear
+  clear,
+  loadExample
 } from "../core.js";
 import { M } from "../../core/msg.js";
 import { Report, num } from "../../core/report.js";
@@ -26,17 +26,12 @@ import { compareModels, standardAtm } from "../../core/tropo.js";
 import { lineChart } from "../../core/draw.js";
 import { pwvReport } from "../../core/reports-gnss.js";
 import { cal2gps, fmtGps } from "../../core/time.js";
+import { guide } from "../guide.js";
 const D2 = Math.PI / 180;
 export function tropo(root, redraw) {
   const p = st("tropo", () => ({ P: 1007, T: 13.3, RH: 73, lat: 41.1044, lon: 29.0193, h: 147, el: 30, auto: false }));
   root.append(
-    head(
-      T("Troposfer modelleri", "Troposphere models"),
-      T(
-        "Sinyalin havada ne kadar geciktiğini Saastamoinen ve Hopfield modelleriyle hesapla, birbiriyle karşılaştır.",
-        "Compute how much the air delays the signal with the Saastamoinen and Hopfield models, and compare them."
-      )
-    )
+    guide("tropo", { redraw, ex: [[T("Örnek değerlerle hesapla", "Compute with the example values"), () => make()]] })
   );
   const go = () => {
     const m = p.auto ? standardAtm(p.h) : { P: p.P, T: p.T, RH: p.RH },
@@ -172,7 +167,17 @@ export function tropo(root, redraw) {
       );
     return R;
   };
-  const met = byKind("met")[0];
+  const make = () => {
+    p.err = null;
+    try {
+      p.out = go();
+      S.jump = true;
+    } catch (e) {
+      p.err = e;
+      p.out = null;
+    }
+    redraw();
+  };
   root.append(
     panel(
       T("Hava ve konum", "Weather and position"),
@@ -214,34 +219,7 @@ export function tropo(root, redraw) {
           on: (v) => (p.el = v)
         })
       ),
-      met
-        ? h(
-            "p.mut",
-            { style: "margin-top:10px;font-size:14.5px" },
-            T(
-              "Yüklü hava dosyan var; gerçek ölçülerle su buharını “Su buharı ve yağış” bölümünde görebilirsin.",
-              "You have a weather file loaded; see the water vapour from real data under “Water vapour and rain”."
-            )
-          )
-        : null,
-      h(
-        "div.bar",
-        btn(
-          T("Hesapla", "Compute"),
-          () => {
-            p.err = null;
-            try {
-              p.out = go();
-              S.jump = true;
-            } catch (e) {
-              p.err = e;
-              p.out = null;
-            }
-            redraw();
-          },
-          { go: true }
-        )
-      )
+      h("div.bar", btn(T("Hesapla", "Compute"), make, { go: true }))
     )
   );
   if (p.err) root.append(errNote(p.err));
@@ -254,13 +232,19 @@ export function vapour(root, redraw) {
     met = byKind("met")[0];
   if (p.src === "ppp" && !P?.pwv && tro && met) p.src = "tro";
   root.append(
-    head(
-      T("Su buharı ve yağış", "Water vapour and rain"),
-      T(
-        "GNSS alıcısı aynı zamanda bir hava algılayıcısıdır: sinyalin gecikmesinden üstündeki su buharı bulunur, basınçla birlikte birkaç saatlik yağış göstergesi verir.",
-        "A GNSS receiver is also a weather sensor: the delay of the signal gives the water vapour above it, and with the pressure an indicator of rain for the next hours."
-      )
-    )
+    guide("vapour", {
+      redraw,
+      ex: [
+        [
+          T("Örnekle göster: ISTA, 24 Aralık 2025", "Show with an example: ISTA, 24 December 2025"),
+          async () => {
+            if (!byKind("tro").length || !byKind("met").length) await loadExample();
+            p.src = "tro";
+            make();
+          }
+        ]
+      ]
+    })
   );
   const box = h("div");
   const make = async () => {
@@ -273,8 +257,8 @@ export function vapour(root, redraw) {
         if (!P?.pwv)
           throw {
             msg: M(
-              "Önce “Statik nokta” bölümünde bu günün çözümünü yap; hava ölçüsü (MET) dosyası da yüklü olsun.",
-              "First solve the day under “Static point”, with the weather (MET) file loaded."
+              "Önce Projem bölümünde bu günün noktasını hesapla; hava ölçüsü (MET) dosyası da yüklü olsun.",
+              "First compute the point of this day under My project, with the weather (MET) file loaded."
             )
           };
         L = P.pwv;
@@ -337,7 +321,7 @@ export function vapour(root, redraw) {
           ? h("div", { style: "margin-top:14px" }, fileBox({ kinds: ["met", "tro"] }))
           : null,
         !P && p.src === "ppp"
-          ? h("div.bar", link(T("Statik nokta bölümüne git", "Go to Static point"), "#ppp", { btn: true, sm: true }))
+          ? h("div.bar", link(T("Projeye git", "Go to the project"), "#proje", { btn: true, sm: true }))
           : null
       ],
       { done: !!(p.src === "ppp" ? P?.pwv : tro && met) }
@@ -422,8 +406,8 @@ export function vapour(root, redraw) {
               note(
                 "warn",
                 M(
-                  "Tahmin alınamadı. Claude içindeki önizleme dış sitelere bağlanamaz; sayfayı kendi adresinde ya da Mac yardımcısıyla açınca çalışır.",
-                  "The forecast could not be fetched. The preview inside Claude cannot reach other sites; it works when the page is opened at its own address or with the Mac helper."
+                  "Tahmin alınamadı. İnternet bağlantını denetleyip yeniden dene.",
+                  "The forecast could not be fetched. Check your connection and try again."
                 )
               )
             );

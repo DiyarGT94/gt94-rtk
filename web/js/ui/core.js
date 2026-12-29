@@ -1,8 +1,9 @@
 // Geodazi interface — shared pieces: language, elements, storage, worker, files, tables, charts, report view.
-import { tr, bodyHtml, htmlFile, xlsxFile, pdfFile, drawOf, PDF_FONTS } from "../core/report.js";
+import { tr, bodyHtml, htmlFile, xlsxFile, pdfFile, drawOf, figsOf, PDF_FONTS } from "../core/report.js";
 import { toCsv } from "../core/xlsx.js";
 import { toText, toBytes, zip } from "../core/bytes.js";
-import { fmtGps } from "../core/time.js";
+import { fmtGps, decimalYear } from "../core/time.js";
+import { pointCode } from "../core/code.js";
 import { geo2ecef, ecef2geo, tmInv, ELL, parseAngle } from "../core/geo.js";
 const KEY = "geodazi.",
   BASE = new URL("../../", import.meta.url);
@@ -350,9 +351,24 @@ export const listen = (f) => ear.add(f),
   emit = (w) => ear.forEach((f) => f(w));
 export const byKind = (k) => S.files.filter((f) => f.kind === k);
 export const st = (id, d) => (S.page[id] ||= d());
+// a solved point enters the list with its code; the newest of the same name and datum replaces the older one
 export const addPoint = (p) => {
-    S.points = [p, ...S.points.filter((q) => q.name !== p.name)].slice(0, 60);
+    try {
+      const year = p.year ?? (p.frame === "TUREF" ? 2005 : p.t ? decimalYear(p.t) : undefined),
+        c = pointCode({
+          x: p.x,
+          frame: p.frame,
+          year,
+          s: p.s ? [Math.hypot(p.s[0], p.s[1]) / Math.SQRT2, p.s[2]] : [],
+          ant: p.ant
+        });
+      Object.assign(p, { year, id: c.short, code: c.long });
+    } catch {
+      /* a point off the Earth's surface gets no code */
+    }
+    S.points = [p, ...S.points.filter((q) => q.name !== p.name || q.frame !== p.frame)].slice(0, 60);
     save("points", S.points);
+    return p;
   },
   addVector = (v) => {
     S.vectors = [v, ...S.vectors.filter((q) => q.id !== v.id)].slice(0, 120);
@@ -384,6 +400,8 @@ export async function fetchProduct(f) {
   if (!r.ok) throw new Error(await r.text());
   return { name: r.headers.get("x-name") || f.name, buf: await r.arrayBuffer() };
 }
+let keeper = null;
+export const keepFiles = (f) => (keeper = f);
 export async function addFiles(list) {
   const files = [];
   for (const f of list) files.push({ name: f.name, buf: f.buf || (await f.arrayBuffer()) });
@@ -396,6 +414,7 @@ export async function addFiles(list) {
     const bad = r.filter((f) => f.kind === "unknown" || f.kind === "pdf");
     S.files = await run("list");
     S.bad = bad;
+    if (!S.quiet && files.length > bad.length) keeper?.(files);
   } catch (e) {
     toast(e.msg || e.message);
   }
@@ -497,6 +516,7 @@ export function fileBox(o = {}) {
               title: T("Listeden çıkar", "Remove from the list"),
               onclick: async () => {
                 await run("remove", { id: f.id });
+                S.page.proje?.skip?.push(f.name);
                 S.files = await run("list");
                 emit("files");
               }
@@ -600,7 +620,7 @@ export function saveFile(name, data, mime = "application/octet-stream") {
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 }
 // ---- editable table; cells can be pasted from a spreadsheet
-export function grid({ cols, rows, on, blank = () => ({}), max = 2000, min = 1 }) {
+export function grid({ cols, rows, on, blank = () => ({}), max = 2000, min = 1, fixed = false }) {
   const box = h("div.grid"),
     show = (c, r) => {
       const v = r[c.k];
@@ -627,8 +647,8 @@ export function grid({ cols, rows, on, blank = () => ({}), max = 2000, min = 1 }
           "thead",
           h(
             "tr",
-            cols.map((c) => h("th", c.h, c.u ? ` (${c.u})` : "")),
-            h("th", h("span", { "aria-label": T("Satırı sil", "Delete row") }, ""))
+            cols.map((c) => h(`th${c.type === "num" ? ".num" : ""}`, c.h, c.u ? ` (${c.u})` : "")),
+            fixed ? null : h("th", h("span", { "aria-label": T("Satırı sil", "Delete row") }, ""))
           )
         ),
         h(
@@ -637,6 +657,7 @@ export function grid({ cols, rows, on, blank = () => ({}), max = 2000, min = 1 }
             h(
               "tr",
               cols.map((c, j) => {
+                if (c.type === "label") return h("td.lab", r[c.k]);
                 if (c.type === "check")
                   return h(
                     "td.chkc",
@@ -685,7 +706,7 @@ export function grid({ cols, rows, on, blank = () => ({}), max = 2000, min = 1 }
                       const d = e.key === "Enter" || e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
                       if (!d) return;
                       e.preventDefault();
-                      if (d > 0 && i === rows.length - 1 && e.key === "Enter" && rows.length < max) {
+                      if (d > 0 && i === rows.length - 1 && e.key === "Enter" && rows.length < max && !fixed) {
                         put(c, r, e.target.value);
                         rows.push(blank());
                         draw();
@@ -701,11 +722,12 @@ export function grid({ cols, rows, on, blank = () => ({}), max = 2000, min = 1 }
                         .replace(/\n$/, "")
                         .split("\n")
                         .forEach((l, a) => {
-                          const R = rows[i + a] || (rows.length < max && rows.push(blank()) && rows[rows.length - 1]);
+                          const R =
+                            rows[i + a] || (!fixed && rows.length < max && rows.push(blank()) && rows[rows.length - 1]);
                           if (R)
                             l.split("\t").forEach((v, b) => {
                               const C = cols[j + b];
-                              if (C && C.type !== "check" && C.type !== "select") put(C, R, v);
+                              if (C && !["check", "select", "label"].includes(C.type)) put(C, R, v);
                             });
                         });
                       draw();
@@ -715,23 +737,25 @@ export function grid({ cols, rows, on, blank = () => ({}), max = 2000, min = 1 }
                 );
                 return td;
               }),
-              h(
-                "td",
-                h(
-                  "button.x",
-                  {
-                    type: "button",
-                    "aria-label": T(`${i + 1}. satırı sil`, `Delete row ${i + 1}`),
-                    onclick: () => {
-                      rows.splice(i, 1);
-                      while (rows.length < min) rows.push(blank());
-                      draw();
-                      on?.(true);
-                    }
-                  },
-                  "×"
-                )
-              )
+              fixed
+                ? null
+                : h(
+                    "td",
+                    h(
+                      "button.x",
+                      {
+                        type: "button",
+                        "aria-label": T(`${i + 1}. satırı sil`, `Delete row ${i + 1}`),
+                        onclick: () => {
+                          rows.splice(i, 1);
+                          while (rows.length < min) rows.push(blank());
+                          draw();
+                          on?.(true);
+                        }
+                      },
+                      "×"
+                    )
+                  )
             )
           )
         )
@@ -744,15 +768,17 @@ export function grid({ cols, rows, on, blank = () => ({}), max = 2000, min = 1 }
     box,
     h(
       "div.bar",
-      btn(
-        T("Satır ekle", "Add a row"),
-        () => {
-          rows.push(blank());
-          draw();
-          on?.(true);
-        },
-        { sm: true }
-      ),
+      fixed
+        ? null
+        : btn(
+            T("Satır ekle", "Add a row"),
+            () => {
+              rows.push(blank());
+              draw();
+              on?.(true);
+            },
+            { sm: true }
+          ),
       h(
         "span.mut",
         { style: "font-size:13.5px" },
@@ -848,6 +874,12 @@ export const fileBase = (R) =>
     .replace(/\s+/g, "_")
     .replace(/_-_|-_/g, "-")
     .replace(/-+$/, "");
+export const reportFiles = async (R) => [
+  new File([await pdfFile(R, ui.lang, await pdfFonts())], fileBase(R) + ".pdf", { type: "application/pdf" }),
+  new File([await xlsxFile(R, ui.lang)], fileBase(R) + ".xlsx", {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+  })
+];
 export async function download(R, kind) {
   try {
     if (kind === "pdf") saveFile(fileBase(R) + ".pdf", await pdfFile(R, ui.lang, await pdfFonts()), "application/pdf");
@@ -870,25 +902,27 @@ export function reportView(R, o = {}) {
         "div.row",
         { style: "justify-content:space-between" },
         h("h2", { style: "margin:0" }, tr(R.title, L)),
-        h(
-          "div.out",
-          { style: "padding:0" },
-          btn("PDF", () => download(R, "pdf"), { sm: true, go: true }),
-          btn("Excel", () => download(R, "xlsx"), { sm: true }),
-          btn("HTML", () => download(R, "html"), { sm: true }),
-          o.keep === false
-            ? null
-            : btn(
-                T("Raporlara ekle", "Add to reports"),
-                (e) => {
-                  if (!S.reports.includes(R)) S.reports.push(R);
-                  e.target.disabled = true;
-                  toast({ tr: "Rapor eklendi.", en: "Report added." });
-                  emit("reports");
-                },
-                { sm: true, off: S.reports.includes(R) }
-              )
-        )
+        o.bare
+          ? null
+          : h(
+              "div.out",
+              { style: "padding:0" },
+              btn("PDF", () => download(R, "pdf"), { sm: true, go: true }),
+              btn("Excel", () => download(R, "xlsx"), { sm: true }),
+              btn("HTML", () => download(R, "html"), { sm: true }),
+              o.keep === false
+                ? null
+                : btn(
+                    T("Raporlara ekle", "Add to reports"),
+                    (e) => {
+                      if (!S.reports.includes(R)) S.reports.push(R);
+                      e.target.disabled = true;
+                      toast({ tr: "Rapor eklendi.", en: "Report added." });
+                      emit("reports");
+                    },
+                    { sm: true, off: S.reports.includes(R) }
+                  )
+            )
       ),
       h("p.mut", { style: "margin:2px 0 6px;font-family:var(--sans);font-size:15px" }, tr(R.subtitle, L)),
       R.meta.filter(Boolean).length
@@ -904,7 +938,7 @@ export function reportView(R, o = {}) {
     ),
     body = h("div", { html: bodyHtml(R, L) });
   box.append(...body.childNodes);
-  const F = R.blocks.filter((b) => b.t === "fig");
+  const F = figsOf(R);
   box.querySelectorAll("figure.fig").forEach((f, i) => {
     const D = F[i] && drawOf(F[i], L);
     if (!D) return;
@@ -932,6 +966,20 @@ export function reportView(R, o = {}) {
   });
   return box;
 }
+// the outputs of a report as large buttons
+reportView.bar = (R, o = {}) => {
+  const one = (label, d, f, go) =>
+    h(`button.outb${go ? ".go" : ""}`, { type: "button", onclick: f }, h("b", label), h("span", d));
+  return h(
+    "div.outs",
+    one("PDF", T("yazdırılır, sayfalı rapor", "a report in pages, for printing"), () => download(R, "pdf"), true),
+    one("Excel", T("bütün sayılar ve grafikler", "all numbers and charts"), () => download(R, "xlsx")),
+    one("HTML", T("tek dosyalık web sayfası", "a web page in one file"), () => download(R, "html")),
+    o.mail
+      ? one(T("E-postayla gönder", "Send by e-mail"), T("PDF ve Excel birlikte", "PDF and Excel together"), o.mail)
+      : null
+  );
+};
 const valueText = (c, L) => {
   if (c && typeof c === "object" && "v" in c && typeof c.v === "number")
     return Number.isFinite(c.v) ? (c.d === undefined ? String(c.v) : c.v.toFixed(c.d)) + (c.u ? " " + c.u : "") : "–";

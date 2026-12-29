@@ -295,8 +295,8 @@ export function theory(root) {
     ],
     {
       note: M(
-        "Telefon satırları Pixel 4 kayıtlarıyla yapılan denemelere dayanır; S25 Ultra ve Note 9'un kendi değeri, uygulamadaki cihaz testiyle ölçülmelidir.",
-        "The phone rows rest on tests with Pixel 4 logs; the values of the S25 Ultra and Note 9 have to be measured with the device test in the app."
+        "Telefon satırları Pixel 4 kayıtlarıyla yapılan denemelere dayanır; kendi telefonunun değeri, uygulamadaki cihaz testiyle ölçülmelidir.",
+        "The phone rows rest on tests with Pixel 4 logs; the values of your own phone have to be measured with the device test in the app."
       )
     }
   );
